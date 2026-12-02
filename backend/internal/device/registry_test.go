@@ -97,7 +97,7 @@ func TestHelloNameAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = r.Hello(context.Background(), "LAG-2", hello)
-	r.wait()
+	mustWait(t, r)
 	v, _ := r.Get("LAG-1")
 	if v.Name != "Lagos Cold Storage LAG-1" {
 		t.Fatalf("name %q", v.Name)
@@ -207,7 +207,7 @@ func TestStatusPersistsAsync(t *testing.T) {
 	ctx := context.Background()
 	_ = r.Hello(ctx, "LAG-1000", hello)
 	r.Status(ctx, "LAG-1000", protocol.Status{State: "online", TS: 1000})
-	r.wait()
+	mustWait(t, r)
 	if len(w.statuses) != 1 || w.statuses[0] != "LAG-1000:online" {
 		t.Fatalf("statuses %v", w.statuses)
 	}
@@ -265,4 +265,49 @@ func TestListReturnsCopies(t *testing.T) {
 	if v, _ := r.Get("LAG-1000"); v.Latest["temperature"] != 4 {
 		t.Fatal("List leaked internal map")
 	}
+}
+
+func mustWait(t *testing.T, r *Registry) {
+	t.Helper()
+	if err := r.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStatusChangedReasons(t *testing.T) {
+	r, rec := newReg(time.UnixMilli(1000))
+	ctx := context.Background()
+	_ = r.Hello(ctx, "LAG-1000", hello)
+	r.Status(ctx, "LAG-1000", protocol.Status{State: "online", TS: 1000})
+	r.Status(ctx, "LAG-1000", protocol.Status{State: "offline", TS: 1001})
+	on := rec.payloads[2].(StatusChangedEvent)
+	off := rec.payloads[4].(StatusChangedEvent)
+	if on.To != "online" || on.Reason != "status" {
+		t.Fatalf("online %+v", on)
+	}
+	if off.To != "offline" || off.Reason != "signal-loss" {
+		t.Fatalf("offline %+v", off)
+	}
+}
+
+type blockWriter struct{ release chan struct{} }
+
+func (w blockWriter) UpdateStatus(context.Context, string, string, time.Time) error {
+	<-w.release
+	return nil
+}
+func (blockWriter) Upsert(context.Context, store.Device) error { return nil }
+
+func TestWaitHonoursContext(t *testing.T) {
+	w := blockWriter{release: make(chan struct{})}
+	r := NewRegistry(&recorder{}, w, func() time.Time { return time.UnixMilli(1000) })
+	_ = r.Hello(context.Background(), "LAG-1000", hello)
+	r.Status(context.Background(), "LAG-1000", protocol.Status{State: "online", TS: 1})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := r.Wait(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err %v", err)
+	}
+	close(w.release)
+	mustWait(t, r)
 }

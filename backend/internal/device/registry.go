@@ -20,6 +20,7 @@ const (
 
 	reasonSignalLoss = "signal-loss"
 	reasonTelemetry  = "telemetry"
+	reasonStatus     = "status"
 
 	persistTimeout = 5 * time.Second
 )
@@ -151,11 +152,11 @@ func (r *Registry) Status(_ context.Context, id string, s protocol.Status) {
 	case statusOnline:
 		if v.Status != statusOnline {
 			v.LastSeen = r.now().UnixMilli()
-			evs = r.transition(v, statusOnline, "", s.Reason, at)
+			evs = r.transition(v, statusOnline, "", orDefault(s.Reason, reasonStatus), at)
 		}
 	case statusOffline:
 		if v.Status != statusOffline {
-			evs = r.transition(v, statusOffline, mapOfflineReason(s.Reason), s.Reason, at)
+			evs = r.transition(v, statusOffline, mapOfflineReason(s.Reason), orDefault(s.Reason, reasonSignalLoss), at)
 		}
 	}
 	lastSeen := v.LastSeen
@@ -248,9 +249,6 @@ func (r *Registry) MarkStale(cutoff time.Time) []string {
 func (r *Registry) transition(v *View, to, offlineReason, statusReason string, at int64) []event {
 	from := v.Status
 	v.Status = to
-	if statusReason == "" {
-		statusReason = reasonSignalLoss
-	}
 	var first event
 	if to == statusOnline {
 		first = event{bus.EventDeviceOnline, OnlineEvent{DeviceID: v.ID, At: at}}
@@ -258,6 +256,13 @@ func (r *Registry) transition(v *View, to, offlineReason, statusReason string, a
 		first = event{bus.EventDeviceOffline, OfflineEvent{DeviceID: v.ID, At: at, Reason: offlineReason}}
 	}
 	return []event{first, {bus.EventStatusChanged, StatusChangedEvent{DeviceID: v.ID, From: from, To: to, At: at, Reason: statusReason}}}
+}
+
+func orDefault(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
 }
 
 func mapOfflineReason(reason string) string {
@@ -296,5 +301,15 @@ func (r *Registry) persist(what, id string, fn func(context.Context) error) {
 	}()
 }
 
-// wait blocks until background persistence finishes; used by tests.
-func (r *Registry) wait() { r.wg.Wait() }
+// Wait blocks until outstanding background persistence finishes or ctx is done, returning ctx.Err() in that case.
+// Call it during graceful shutdown so in-flight status writes are not dropped.
+func (r *Registry) Wait(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() { r.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
