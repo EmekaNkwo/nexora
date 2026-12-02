@@ -1,0 +1,108 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/EmekaNkwo/nexora/backend/internal/config"
+	"github.com/EmekaNkwo/nexora/backend/internal/mqtttest"
+	"github.com/EmekaNkwo/nexora/backend/internal/store"
+	"github.com/EmekaNkwo/nexora/backend/internal/store/storetest"
+	"github.com/EmekaNkwo/nexora/backend/pkg/protocol"
+)
+
+func TestNewAppRejectsUnreachableDatabase(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cfg := config.Config{DatabaseURL: "postgres://u:p@127.0.0.1:1/none?connect_timeout=1", HTTPAddr: "127.0.0.1:0"}
+	if _, err := NewApp(ctx, cfg, prometheus.NewRegistry()); err == nil {
+		t.Fatal("NewApp succeeded against an unreachable database")
+	}
+}
+
+func TestAppServesLoadedDevicesAndShutsDownCleanly(t *testing.T) {
+	dsn := storetest.StartDSN(t)
+	broker := mqtttest.Start(t)
+	ctx := context.Background()
+
+	// Persist a device before the app starts: it must survive the restart.
+	seed, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Migrate(ctx, seed); err != nil {
+		t.Fatal(err)
+	}
+	err = store.NewDeviceRepo(seed).Upsert(ctx, store.Device{
+		ID: "LAG-1003", Name: "Cold room", Type: "temperature", Model: "T1", Firmware: "1.0",
+		Location: protocol.Location{Site: "Lagos", City: "Lagos", Region: "NG"}, Status: "offline",
+	})
+	seed.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Config{
+		DatabaseURL: dsn, MQTTURL: broker, HTTPAddr: "127.0.0.1:0",
+		AllowedOrigins: []string{"http://localhost:3000"}, LogLevel: slog.LevelInfo, ReportInterval: 2 * time.Second,
+	}
+	app, err := NewApp(ctx, cfg, prometheus.NewRegistry())
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	runErr := make(chan error, 1)
+	go func() { runErr <- app.Run(runCtx) }()
+
+	base := "http://" + app.Addr()
+	waitStatus(t, base+"/readyz", http.StatusOK, 60*time.Second)
+
+	resp, err := http.Get(base + "/api/v1/devices/LAG-1003")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var env struct {
+		Data struct{ ID string } `json:"data"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&env) != nil || env.Data.ID != "LAG-1003" {
+		t.Fatalf("device not served after restart: status %d, body id %q", resp.StatusCode, env.Data.ID)
+	}
+	waitStatus(t, base+"/metrics", http.StatusOK, time.Second)
+
+	cancel()
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("Run returned %v, want nil on clean shutdown", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Run did not return within 15s of cancellation")
+	}
+}
+
+// waitStatus polls url until it answers want or the timeout passes.
+func waitStatus(t *testing.T, url string, want int, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	last := 0
+	for time.Now().Before(deadline) {
+		if resp, err := http.Get(url); err == nil {
+			last = resp.StatusCode
+			_ = resp.Body.Close()
+			if last == want {
+				return
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("GET %s: want %d within %s, last status %d", url, want, timeout, last)
+}

@@ -17,6 +17,22 @@ import (
 // Start launches a TimescaleDB container, runs migrations and returns a pool; skips if Docker is unavailable.
 func Start(t *testing.T) *pgxpool.Pool {
 	t.Helper()
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, StartDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if err := store.Migrate(ctx, pool); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	return pool
+}
+
+// StartDSN launches a TimescaleDB container and returns its connection string (schema not migrated);
+// skips if Docker is unavailable.
+func StartDSN(t *testing.T) string {
+	t.Helper()
 	testcontainers.SkipIfProviderIsNotHealthy(t)
 	ctx := context.Background()
 	c, err := tcpostgres.Run(ctx, "timescale/timescaledb:2.17.2-pg16",
@@ -30,13 +46,5 @@ func Start(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	if err := store.Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	return pool
+	return dsn
 }
