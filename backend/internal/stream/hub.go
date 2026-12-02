@@ -5,7 +5,6 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"sync"
 	"time"
 
@@ -36,7 +35,8 @@ type Config struct {
 	ClientQueue int
 	// LagLimit is how long a client may stay lagged before it is closed with 1008.
 	LagLimit time.Duration
-	// AllowedOrigins are browser origins ("http://host:port") or bare host patterns ("host:port").
+	// AllowedOrigins are passed to websocket.AcceptOptions.OriginPatterns: full origins
+	// ("http://host:port", scheme-sensitive) or bare host patterns ("host:port").
 	AllowedOrigins []string
 }
 
@@ -56,7 +56,6 @@ type Hub struct {
 	frames FrameSource
 	snap   Snapshotter
 	cfg    Config
-	hosts  []string
 	now    func() time.Time
 
 	mu      sync.RWMutex
@@ -81,7 +80,6 @@ func NewHub(b *bus.Bus, frames FrameSource, snap Snapshotter, cfg Config) *Hub {
 		frames:  frames,
 		snap:    snap,
 		cfg:     cfg,
-		hosts:   hostsFromOrigins(cfg.AllowedOrigins),
 		now:     time.Now,
 		clients: make(map[*client]struct{}),
 	}
@@ -138,8 +136,9 @@ func (h *Hub) shutdown() {
 func (h *Hub) fanOut(env bus.Envelope) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
+	now := h.now()
 	for c := range h.clients {
-		c.offer(env, h.now())
+		c.offer(env, now)
 	}
 }
 
@@ -149,14 +148,14 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "stream hub is shut down", http.StatusServiceUnavailable)
 		return
 	}
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: h.hosts})
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: h.cfg.AllowedOrigins})
 	if err != nil {
 		slog.Debug("websocket accept failed", "err", err)
 		return
 	}
 	c := newClient(conn, h.cfg, h.now)
 	if !h.register(c) {
-		_ = conn.Close(websocket.StatusServiceRestart, "server shutting down")
+		_ = conn.Close(websocket.StatusGoingAway, "server shutting down")
 		return
 	}
 	defer h.unregister(c)
@@ -190,28 +189,4 @@ func (h *Hub) unregister(c *client) {
 	h.mu.Lock()
 	delete(h.clients, c)
 	h.mu.Unlock()
-}
-
-// hostsFromOrigins turns origins ("http://host:port") into host patterns ("host:port");
-// entries without a scheme are taken as host patterns already.
-func hostsFromOrigins(origins []string) []string {
-	hosts := make([]string, 0, len(origins))
-	for _, o := range origins {
-		if o == "" {
-			continue
-		}
-		if !containsScheme(o) {
-			hosts = append(hosts, o)
-			continue
-		}
-		if u, err := url.Parse(o); err == nil && u.Host != "" {
-			hosts = append(hosts, u.Host)
-		}
-	}
-	return hosts
-}
-
-func containsScheme(s string) bool {
-	u, err := url.Parse(s)
-	return err == nil && u.Scheme != "" && u.Host != ""
 }

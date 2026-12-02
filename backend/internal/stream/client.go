@@ -29,9 +29,10 @@ type client struct {
 
 	mu          sync.Mutex // guards the fields below and serialises queue sends
 	seq         uint64
-	dropped     uint64
+	dropped     uint64 // envelopes lost this lag episode: rejected on a full queue, plus those displaced by stream.lagged
 	laggedSince time.Time
 	laggedSent  bool
+	snapWritten bool // the snapshot has reached the socket; until then it must never be displaced
 
 	stopOnce sync.Once
 	done     chan struct{}
@@ -77,20 +78,22 @@ func (c *client) offer(env bus.Envelope, now time.Time) {
 	if c.laggedSince.IsZero() {
 		c.laggedSince = now
 	}
-	if c.laggedSent {
+	if c.laggedSent || !c.snapWritten {
+		// Overflow before the snapshot is written only counts the drop; the seq gap makes the peer resync.
 		return
 	}
 	c.laggedSent = true
 	c.seq++
+	select {
+	case <-c.queue: // discard the oldest; its seq becomes a gap too
+		c.dropped++
+	default:
+	}
 	lagged := bus.Envelope{
 		Name:    bus.EventStreamLagged,
 		Payload: map[string]any{"dropped": c.dropped, "since": c.laggedSince.UnixMilli()},
 		At:      now.UnixMilli(),
 		Seq:     c.seq,
-	}
-	select {
-	case <-c.queue: // discard the oldest; its seq becomes a gap too
-	default:
 	}
 	select {
 	case c.queue <- lagged:
@@ -124,24 +127,51 @@ func (c *client) clearLagIfDrained() {
 	}
 }
 
+func (c *client) markSnapshotWritten() {
+	c.mu.Lock()
+	c.snapWritten = true
+	c.mu.Unlock()
+}
+
 // serve writes queued envelopes until the peer goes away, the hub stops it, or it lags too long.
 // peerGone is cancelled when the reader sees the connection close.
 func (c *client) serve(peerGone context.Context) {
+	ctx, cancel := context.WithCancel(peerGone)
+	defer cancel()
+	go func() {
+		select {
+		case <-c.done:
+			cancel() // abort an in-flight write so the close is not delayed
+		case <-ctx.Done():
+		}
+	}()
+	first := true
 	for {
+		select {
+		case <-c.done:
+			_ = c.conn.Close(c.closing.status, c.closing.reason)
+			return
+		default:
+		}
 		select {
 		case <-peerGone.Done():
 			_ = c.conn.CloseNow()
 			return
 		case <-c.done:
-			_ = c.conn.Close(c.closing.status, c.closing.reason)
-			return
+			continue
 		case env := <-c.queue:
-			if err := c.write(peerGone, env); err != nil {
+			if err := c.write(ctx, env); err != nil {
 				slog.Debug("websocket write failed", "err", err)
 				_ = c.conn.CloseNow()
 				return
 			}
+			if first {
+				first = false
+				c.markSnapshotWritten()
+			}
 			c.clearLagIfDrained()
+			// 1008 is only checked between writes; a write blocked for the whole writeTimeout
+			// ends in CloseNow above instead.
 			if c.overLagLimit() {
 				_ = c.conn.Close(websocket.StatusPolicyViolation, "client too slow")
 				return

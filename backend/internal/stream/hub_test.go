@@ -214,7 +214,6 @@ func TestSlowClientIsLaggedThenClosed(t *testing.T) {
 		r.bus.Publish("x", payload)
 		time.Sleep(time.Millisecond)
 	}
-	sawLagged := false
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		var env bus.Envelope
@@ -226,11 +225,8 @@ func TestSlowClientIsLaggedThenClosed(t *testing.T) {
 			}
 			break
 		}
-		if env.Name == bus.EventStreamLagged {
-			sawLagged = true
-		}
+		_ = env
 	}
-	_ = sawLagged // lagged envelope may be displaced by later drops; the 1008 close is the guarantee
 	waitClients(t, r.hub, 0)
 }
 
@@ -321,14 +317,6 @@ func TestRunCancelClosesClientsWithGoingAway(t *testing.T) {
 	}
 }
 
-func TestHostsFromOrigins(t *testing.T) {
-	got := hostsFromOrigins([]string{"http://localhost:3000", "https://app.example.com", "localhost:5173", ""})
-	want := []string{"localhost:3000", "app.example.com", "localhost:5173"}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
-		t.Fatalf("got %v", got)
-	}
-}
-
 // blockingSnap holds List() open so a publish can race the snapshot build.
 type blockingSnap struct {
 	entered chan struct{}
@@ -361,7 +349,11 @@ func TestEnvelopePublishedDuringSnapshotFollowsSnapshot(t *testing.T) {
 		}
 		dialed <- c
 	}()
-	<-snap.entered
+	select {
+	case <-snap.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("snapshotter never called")
+	}
 	published := make(chan struct{})
 	go func() { b.Publish(bus.EventDeviceOnline, nil); close(published) }()
 	select {
@@ -398,5 +390,48 @@ func TestEnvelopeJSONShape(t *testing.T) {
 	}
 	if len(raw) != 4 {
 		t.Fatalf("unexpected keys: %v", raw)
+	}
+}
+
+func TestOverflowBeforeSnapshotWrittenKeepsSnapshot(t *testing.T) {
+	cfg := testCfg()
+	cfg.ClientQueue = 2
+	c := newClient(nil, cfg, time.Now)
+	c.enqueueSnapshot(nil, time.Now())
+	for i := 0; i < 5; i++ {
+		c.offer(bus.Envelope{Name: "x"}, time.Now())
+	}
+	first := <-c.queue
+	second := <-c.queue
+	if first.Name != bus.EventStreamSnapshot || first.Seq != 1 || second.Seq != 2 {
+		t.Fatalf("first=%+v second=%+v", first, second)
+	}
+	if len(c.queue) != 0 {
+		t.Fatalf("queue should be empty, has %d", len(c.queue))
+	}
+}
+
+func TestLaggedCountsDisplacedEnvelope(t *testing.T) {
+	cfg := testCfg()
+	cfg.ClientQueue = 2
+	c := newClient(nil, cfg, time.Now)
+	c.enqueueSnapshot(nil, time.Now())
+	<-c.queue
+	c.markSnapshotWritten()
+	for i := 0; i < 4; i++ { // seq 2,3 queued; 4 dropped and replaces seq 2 with lagged (seq 5); 5 -> seq 6 dropped
+		c.offer(bus.Envelope{Name: "x"}, time.Now())
+	}
+	var names []string
+	var lagged bus.Envelope
+	for len(c.queue) > 0 {
+		e := <-c.queue
+		names = append(names, e.Name)
+		if e.Name == bus.EventStreamLagged {
+			lagged = e
+		}
+	}
+	p, _ := lagged.Payload.(map[string]any)
+	if p == nil || p["dropped"] != uint64(2) {
+		t.Fatalf("names=%v lagged=%+v", names, lagged)
 	}
 }
