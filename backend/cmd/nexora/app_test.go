@@ -63,11 +63,12 @@ func TestAppServesLoadedDevicesAndShutsDownCleanly(t *testing.T) {
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	runErr := make(chan error, 1)
-	go func() { runErr <- app.Run(runCtx) }()
+	runDone := make(chan struct{})
+	go func() { defer close(runDone); runErr <- app.Run(runCtx) }()
 	t.Cleanup(func() { // bounded teardown even when an assertion fails early
 		cancel()
 		select {
-		case <-runErr:
+		case <-runDone:
 		case <-time.After(shutdownTimeout):
 		}
 	})
@@ -99,18 +100,30 @@ func TestAppServesLoadedDevicesAndShutsDownCleanly(t *testing.T) {
 	}
 }
 
-func TestFrontStageContextReservesBudgetForLaterStages(t *testing.T) {
+func TestStageDeadlinesGiveEachStageItsOwnSlice(t *testing.T) {
 	parent, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	front, cancelFront := frontStageContext(parent)
-	defer cancelFront()
 	parentDeadline, _ := parent.Deadline()
-	frontDeadline, ok := front.Deadline()
-	if !ok {
-		t.Fatal("front stage context has no deadline")
+	httpCtx, cancelHTTP := stageContext(parent, httpStageReserve)
+	defer cancelHTTP()
+	mqttCtx, cancelMQTT := stageContext(parent, mqttStageReserve)
+	defer cancelMQTT()
+	httpDeadline, ok1 := httpCtx.Deadline()
+	mqttDeadline, ok2 := mqttCtx.Deadline()
+	if !ok1 || !ok2 {
+		t.Fatal("stage contexts need deadlines")
 	}
-	if reserved := parentDeadline.Sub(frontDeadline); reserved < batcherFlushBudget+registryWaitBudget-time.Second {
-		t.Fatalf("front stage leaves only %s for later stages, want about %s", reserved, batcherFlushBudget+registryWaitBudget)
+	if !httpDeadline.Before(mqttDeadline) || !mqttDeadline.Before(parentDeadline) {
+		t.Fatalf("want http < mqtt < overall deadline, got %s, %s, %s", httpDeadline, mqttDeadline, parentDeadline)
+	}
+	if got := mqttDeadline.Sub(httpDeadline); got != mqttDisconnectBudget {
+		t.Fatalf("mqtt slice = %s, want %s", got, mqttDisconnectBudget)
+	}
+	if got := parentDeadline.Sub(mqttDeadline); got != registryWaitBudget+batcherFlushBudget {
+		t.Fatalf("later stages reserve = %s, want %s", got, registryWaitBudget+batcherFlushBudget)
+	}
+	if httpSlice := httpDeadline.Sub(time.Now()); httpSlice < time.Second {
+		t.Fatalf("http slice too small: %s", httpSlice)
 	}
 }
 
@@ -123,12 +136,18 @@ func TestRunHonoursCancelWhileConnectingToBroker(t *testing.T) {
 	}
 	defer blackhole.Close()
 	go func() {
+		var conns []net.Conn
+		defer func() {
+			for _, c := range conns {
+				_ = c.Close()
+			}
+		}()
 		for {
 			c, err := blackhole.Accept()
 			if err != nil {
 				return
 			}
-			defer c.Close()
+			conns = append(conns, c)
 		}
 	}()
 	cfg := config.Config{

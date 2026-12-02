@@ -37,6 +37,7 @@ type Subscription struct {
 	mu         sync.Mutex
 	gen        uint64 // connection generation; bumped on every connect and drop
 	subscribed bool
+	genDone    chan struct{} // closed when the current generation ends
 }
 
 // Subscribed reports whether the broker connection is up and a SUBACK accepted every filter.
@@ -50,17 +51,39 @@ func (s *Subscription) Subscribed() bool {
 func (s *Subscription) connectionUp() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.endGenerationLocked()
+	s.genDone = make(chan struct{})
 	s.gen++
-	s.subscribed = false
 	return s.gen
+}
+
+// endGenerationLocked closes the live generation's done channel; the caller holds s.mu.
+func (s *Subscription) endGenerationLocked() {
+	if s.genDone != nil {
+		close(s.genDone)
+		s.genDone = nil
+	}
+	s.subscribed = false
+}
+
+// superseded returns a channel that is closed once gen is no longer the live generation.
+func (s *Subscription) superseded(gen uint64) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gen != gen || s.genDone == nil {
+		closed := make(chan struct{})
+		close(closed)
+		return closed
+	}
+	return s.genDone
 }
 
 // connectionDown ends the current generation, invalidating any in-flight subscribe.
 func (s *Subscription) connectionDown() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.endGenerationLocked()
 	s.gen++
-	s.subscribed = false
 }
 
 // current reports whether gen is still the live connection generation.
@@ -95,11 +118,19 @@ func (s *Subscription) subscribeLoop(ctx context.Context, gen uint64, base, max 
 		if !s.current(gen) {
 			return
 		}
+		if ctx.Err() != nil {
+			return // shutting down: not worth a retry log
+		}
 		slog.Error("ingest subscribe failed, will retry", "err", err, "retry_in", delay)
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-time.After(delay):
+		case <-s.superseded(gen):
+			timer.Stop()
+			return
+		case <-timer.C:
 		}
 		delay = min(delay*2, max)
 	}

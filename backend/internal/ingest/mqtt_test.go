@@ -1,8 +1,10 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -111,5 +113,44 @@ func TestSubscribeLoopStopsOnContextCancel(t *testing.T) {
 	}
 	if s.Subscribed() {
 		t.Fatal("must not be subscribed")
+	}
+}
+
+func TestSubscribeLoopSupersededDuringBackoffReturnsPromptly(t *testing.T) {
+	var s Subscription
+	gen := s.connectionUp()
+	failed := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		s.subscribeLoop(context.Background(), gen, time.Hour, time.Hour, func(context.Context) error {
+			close(failed)
+			return errors.New("refused")
+		})
+		close(done)
+	}()
+	<-failed
+	time.Sleep(50 * time.Millisecond) // let the loop enter its backoff sleep
+	s.connectionDown()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("superseded loop lingered through its backoff sleep")
+	}
+}
+
+func TestSubscribeLoopDoesNotLogRetryDuringShutdown(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(old)
+	var s Subscription
+	gen := s.connectionUp()
+	ctx, cancel := context.WithCancel(context.Background())
+	s.subscribeLoop(ctx, gen, time.Hour, time.Hour, func(context.Context) error {
+		cancel()
+		return context.Canceled
+	})
+	if strings.Contains(buf.String(), "will retry") {
+		t.Fatalf("logged a retry during shutdown: %s", buf.String())
 	}
 }
