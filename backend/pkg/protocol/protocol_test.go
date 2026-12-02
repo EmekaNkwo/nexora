@@ -1,0 +1,132 @@
+package protocol
+
+import (
+	"errors"
+	"math"
+	"testing"
+	"time"
+)
+
+func TestTopicRoundTrip(t *testing.T) {
+	for _, k := range []Kind{KindHello, KindTelemetry, KindStatus} {
+		id, kind, err := ParseTopic(Topic("LAG-1003", k))
+		if err != nil || id != "LAG-1003" || kind != k {
+			t.Fatalf("round trip %s: id=%q kind=%q err=%v", k, id, kind, err)
+		}
+	}
+}
+
+func TestParseTopicRejects(t *testing.T) {
+	for _, topic := range []string{
+		"nexora/v1/devices/LAG-1003", "nexora/v1/devices/LAG-1003/unknown",
+		"other/v1/devices/X/telemetry", "nexora/v1/devices/bad id/telemetry",
+		"nexora/v1/devices//telemetry", "nexora/v1/devices/a/b/telemetry",
+	} {
+		if _, _, err := ParseTopic(topic); err == nil {
+			t.Errorf("ParseTopic(%q) accepted", topic)
+		}
+	}
+}
+
+func TestMetricMapping(t *testing.T) {
+	keys := []string{"temperature", "humidity", "battery", "signalStrength", "powerConsumption", "pressure", "airQuality", "motion"}
+	for i, k := range keys {
+		m, ok := MetricFromKey(k)
+		if !ok || int(m) != i+1 || m.Key() != k {
+			t.Fatalf("%s → %d ok=%v key=%q", k, m, ok, m.Key())
+		}
+	}
+	if _, ok := MetricFromKey("voltage"); ok {
+		t.Fatal("unknown key accepted")
+	}
+}
+
+func TestValidateTelemetry(t *testing.T) {
+	now := time.UnixMilli(1_700_000_000_000)
+	ok := Telemetry{Seq: 1, TS: now.UnixMilli(), Values: map[string]float64{"temperature": 4.2, "battery": 88}}
+	tests := []struct {
+		name   string
+		mutate func(Telemetry) Telemetry
+		reason DropReason
+	}{
+		{"valid", func(t Telemetry) Telemetry { return t }, ""},
+		{"unknown metric", func(t Telemetry) Telemetry { t.Values = map[string]float64{"voltage": 1}; return t }, ReasonUnknownMetric},
+		{"nan", func(t Telemetry) Telemetry { t.Values = map[string]float64{"temperature": math.NaN()}; return t }, ReasonBadValue},
+		{"out of bounds", func(t Telemetry) Telemetry { t.Values = map[string]float64{"battery": 140}; return t }, ReasonBadValue},
+		{"empty", func(t Telemetry) Telemetry { t.Values = map[string]float64{}; return t }, ReasonBadValue},
+		{"future", func(t Telemetry) Telemetry { t.TS = now.Add(6 * time.Minute).UnixMilli(); return t }, ReasonClockSkew},
+		{"too old", func(t Telemetry) Telemetry { t.TS = now.Add(-25 * time.Hour).UnixMilli(); return t }, ReasonClockSkew},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			readings, err := ValidateTelemetry(tt.mutate(ok), now)
+			if tt.reason == "" {
+				if err != nil || len(readings) != 2 {
+					t.Fatalf("readings=%v err=%v", readings, err)
+				}
+				return
+			}
+			var ve *ValidationError
+			if !errors.As(err, &ve) || ve.Reason != tt.reason {
+				t.Fatalf("err = %v, want reason %s", err, tt.reason)
+			}
+		})
+	}
+}
+
+func TestValidateHelloAndStatus(t *testing.T) {
+	good := Hello{Type: "cold-storage-sensor", Model: "NX-CS40", Firmware: "2.4.1",
+		Location: Location{Lat: 6.5, Lng: 3.4, Site: "Lagos Cold Storage", City: "Lagos", Region: "West Africa"}}
+	if err := ValidateHello(good); err != nil {
+		t.Fatal(err)
+	}
+	bad := good
+	bad.Type = "toaster"
+	if ValidateHello(bad) == nil {
+		t.Fatal("unknown type accepted")
+	}
+	bad = good
+	bad.Location.Lat = 91
+	if ValidateHello(bad) == nil {
+		t.Fatal("bad latitude accepted")
+	}
+	if ValidateStatus(Status{State: "online", TS: 1}) != nil {
+		t.Fatal("online rejected")
+	}
+	if ValidateStatus(Status{State: "sleepy", TS: 1}) == nil {
+		t.Fatal("bad state accepted")
+	}
+}
+
+func TestMetricKeyUnknown(t *testing.T) {
+	if k := Metric(0).Key(); k != "" {
+		t.Fatalf("Metric(0).Key() = %q, want empty", k)
+	}
+	if k := Metric(99).Key(); k != "" {
+		t.Fatalf("Metric(99).Key() = %q, want empty", k)
+	}
+}
+
+func TestValidationErrorMessage(t *testing.T) {
+	err := invalid(ReasonBadValue, "%s=%v", "battery", 140)
+	if got, want := err.Error(), "bad_value: battery=140"; got != want {
+		t.Fatalf("Error() = %q, want %q", got, want)
+	}
+}
+
+func TestValidateHelloRejectsMissingFieldsAndBadLongitude(t *testing.T) {
+	base := Hello{Type: "gps-tracker", Model: "NX-GT1", Firmware: "1.0.0"}
+	missing := base
+	missing.Model = ""
+	if ValidateHello(missing) == nil {
+		t.Fatal("missing model accepted")
+	}
+	badLng := base
+	badLng.Location.Lng = 181
+	if ValidateHello(badLng) == nil {
+		t.Fatal("bad longitude accepted")
+	}
+	if err := ValidateHello(base); err != nil {
+		t.Fatalf("valid hello rejected: %v", err)
+	}
+}
