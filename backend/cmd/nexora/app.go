@@ -28,6 +28,11 @@ import (
 const (
 	shutdownTimeout   = 15 * time.Second
 	readHeaderTimeout = 5 * time.Second
+
+	// Budgets held back for the stages after http/hub/mqtt, so a slow client or broker cannot
+	// starve them: the batcher's final flush (5 s in telemetry) plus slack, and registry.Wait.
+	batcherFlushBudget = 6 * time.Second
+	registryWaitBudget = 2 * time.Second
 )
 
 // App is the wired Nexora server. Create it with NewApp and run it once with Run.
@@ -119,7 +124,7 @@ func (a *App) Ready(ctx context.Context) error {
 // running holds the cancel funcs and completion signals of the components Run starts.
 type running struct {
 	cancelHub, cancelSweeper, cancelBatcher, cancelMQTT context.CancelFunc
-	hubDone, sweeperDone, batcherDone                   chan struct{}
+	hubDone, sweeperDone, batcherDone, serveDone        chan struct{}
 }
 
 // Run starts every component and blocks until ctx is cancelled or a component fails, then shuts
@@ -135,6 +140,8 @@ func (a *App) Run(ctx context.Context) error {
 		hubDone: make(chan struct{}), sweeperDone: make(chan struct{}), batcherDone: make(chan struct{}),
 	}
 	failed := make(chan error, 2)
+	serveDone := make(chan struct{})
+	r.serveDone = serveDone
 
 	go func() { defer close(r.batcherDone); report(failed, "batcher", a.batcher.Run(batcherCtx)) }()
 	go func() { defer close(r.hubDone); a.hub.Run(hubCtx) }()
@@ -143,27 +150,75 @@ func (a *App) Run(ctx context.Context) error {
 		device.RunSweeper(sweeperCtx, a.registry, a.cfg.ReportInterval, a.cfg.ReportInterval, time.Now)
 	}()
 	go func() {
+		defer close(serveDone)
 		if err := a.server.Serve(a.listener); !errors.Is(err, http.ErrServerClosed) {
 			report(failed, "http server", err)
 		}
 	}()
 
 	// Subscribe last: the registry is loaded and consumers are running before messages arrive.
+	// It runs in a goroutine so a shutdown request during the connect wait is honoured at once.
+	type subResult struct {
+		sub *ingest.Subscription
+		err error
+	}
+	subbed := make(chan subResult, 1)
+	go func() {
+		sub, err := ingest.Subscribe(mqttCtx, a.cfg.MQTTURL, a.handler)
+		subbed <- subResult{sub, err}
+	}()
+
 	var runErr error
-	sub, err := ingest.Subscribe(mqttCtx, a.cfg.MQTTURL, a.handler)
-	if err != nil {
-		runErr = fmt.Errorf("mqtt subscribe: %w", err)
-	} else {
-		a.sub.Store(sub)
+	select {
+	case res := <-subbed:
+		if res.err != nil {
+			runErr = fmt.Errorf("mqtt subscribe: %w", res.err)
+			runErr = errors.Join(runErr, drain(failed))
+			break
+		}
+		a.sub.Store(res.sub)
 		select {
 		case <-ctx.Done():
 		case runErr = <-failed:
+		}
+	case <-ctx.Done():
+		cancelMQTT() // abort the connect wait
+		if res := <-subbed; res.sub != nil {
+			a.sub.Store(res.sub)
+		}
+	case runErr = <-failed:
+		cancelMQTT()
+		if res := <-subbed; res.sub != nil {
+			a.sub.Store(res.sub)
 		}
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancel()
 	return errors.Join(runErr, a.shutdown(shutdownCtx, r))
+}
+
+// drain returns the errors already waiting on failed, without blocking.
+func drain(failed <-chan error) error {
+	var errs []error
+	for {
+		select {
+		case err := <-failed:
+			errs = append(errs, err)
+		default:
+			return errors.Join(errs...)
+		}
+	}
+}
+
+// frontStageContext bounds the http/hub/mqtt stages so that registry.Wait and the batcher's
+// final flush keep their budget out of the overall shutdown deadline.
+func frontStageContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadline(ctx, deadline.Add(-(batcherFlushBudget + registryWaitBudget)))
 }
 
 // report forwards a component's unexpected error to failed without blocking.
@@ -191,9 +246,16 @@ func (a *App) shutdown(ctx context.Context, r *running) error {
 
 	// Closing WebSocket clients first: Server.Shutdown does not wait for hijacked connections.
 	stage("http", func() error {
+		front, cancel := frontStageContext(ctx)
+		defer cancel()
 		r.cancelHub()
-		hubErr := waitDone(ctx, r.hubDone)
-		return errors.Join(hubErr, a.server.Shutdown(ctx))
+		err := errors.Join(waitDone(front, r.hubDone), a.server.Shutdown(front))
+		// Run has returned, so the hub accepts no new handlers; wait for close frames to be written.
+		err = errors.Join(err, a.hub.Wait(front), waitDone(front, r.serveDone))
+		if err != nil {
+			_ = a.server.Close() // drop what the graceful path could not drain
+		}
+		return err
 	})
 	// Disconnect stops every Hello/Status/Observe producer.
 	stage("mqtt", func() error {
@@ -202,7 +264,9 @@ func (a *App) shutdown(ctx context.Context, r *running) error {
 		if sub == nil {
 			return nil
 		}
-		return sub.Disconnect(ctx)
+		front, cancel := frontStageContext(ctx)
+		defer cancel()
+		return sub.Disconnect(front)
 	})
 	// Registry.Wait must follow every producer, or WaitGroup Add races with Wait.
 	stage("registry", func() error {

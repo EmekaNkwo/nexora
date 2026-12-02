@@ -5,16 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/eclipse/paho.golang/paho"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/wait"
 
+	"github.com/EmekaNkwo/nexora/backend/internal/mqtttest"
 	"github.com/EmekaNkwo/nexora/backend/pkg/protocol"
 )
 
@@ -24,44 +22,6 @@ type observed struct {
 	topic   string
 	payload []byte
 	retain  bool
-}
-
-// startMosquitto launches a disposable broker and returns its mqtt:// URL;
-// the test is skipped when Docker is unavailable.
-func startMosquitto(t *testing.T) string {
-	t.Helper()
-	testcontainers.SkipIfProviderIsNotHealthy(t)
-	conf, err := filepath.Abs("../../../deploy/mosquitto/mosquitto.conf")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        "eclipse-mosquitto:2",
-			ExposedPorts: []string{"1883/tcp"},
-			Files: []testcontainers.ContainerFile{{
-				HostFilePath:      conf,
-				ContainerFilePath: "/mosquitto/config/mosquitto.conf",
-				FileMode:          0o644,
-			}},
-			WaitingFor: wait.ForListeningPort("1883/tcp").WithStartupTimeout(60 * time.Second),
-		},
-		Started: true,
-	})
-	if err != nil {
-		t.Fatalf("start mosquitto: %v", err)
-	}
-	t.Cleanup(func() { _ = testcontainers.TerminateContainer(c) })
-	host, err := c.Host(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	port, err := c.MappedPort(ctx, "1883/tcp")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return "mqtt://" + net.JoinHostPort(host, port.Port())
 }
 
 // observe connects a raw client subscribed to every device topic.
@@ -132,7 +92,7 @@ func isStatus(id, state, reason string) func(observed) bool {
 }
 
 func TestRunDeviceAgainstBroker(t *testing.T) {
-	broker := startMosquitto(t)
+	broker := mqtttest.Start(t)
 	msgs := observe(t, broker)
 
 	dev := NewFleet(1, 1)[0]
@@ -247,7 +207,7 @@ func TestLossDelayGrowsAndIsCapped(t *testing.T) {
 // connect takes over the other's session, so both are repeatedly kicked off.
 // Without backoff that is a tight redial loop.
 func TestRunDeviceBacksOffAfterLoss(t *testing.T) {
-	broker := startMosquitto(t)
+	broker := mqtttest.Start(t)
 	msgs := observe(t, broker)
 	dev1, dev2 := NewFleet(1, 1)[0], NewFleet(1, 1)[0]
 	ctx, cancel := context.WithCancel(context.Background())

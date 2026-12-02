@@ -435,3 +435,47 @@ func TestLaggedCountsDisplacedEnvelope(t *testing.T) {
 		t.Fatalf("names=%v lagged=%+v", names, lagged)
 	}
 }
+
+func TestWaitReturnsAfterCloseFrameDelivered(t *testing.T) {
+	r := newRig(t, testCfg(), &fakeFrames{})
+	c := r.dial(t, nil)
+	read(t, c)
+	waitClients(t, r.hub, 1)
+	readErr := make(chan error, 1)
+	go func() { // a live peer: reading lets the close handshake complete
+		rctx, rcancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer rcancel()
+		var env bus.Envelope
+		readErr <- wsjson.Read(rctx, c, &env)
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan struct{})
+	go func() { r.hub.Run(ctx); close(runDone) }()
+	cancel()
+	<-runDone
+	wctx, wcancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer wcancel()
+	if err := r.hub.Wait(wctx); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	select {
+	case err := <-readErr:
+		if websocket.CloseStatus(err) != websocket.StatusGoingAway {
+			t.Fatalf("err = %v, want 1001", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("client never saw the close frame")
+	}
+}
+
+func TestWaitHonoursContext(t *testing.T) {
+	r := newRig(t, testCfg(), &fakeFrames{})
+	c := r.dial(t, nil)
+	read(t, c)
+	waitClients(t, r.hub, 1) // a live handler, hub never shut down
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := r.hub.Wait(ctx); err == nil {
+		t.Fatal("Wait returned nil with a live client")
+	}
+}

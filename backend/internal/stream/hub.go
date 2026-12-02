@@ -62,6 +62,7 @@ type Hub struct {
 	clients map[*client]struct{}
 	closed  bool
 	unsub   func()
+	wg      sync.WaitGroup // live ServeHTTP client handlers
 }
 
 // NewHub builds a hub and subscribes it to b.
@@ -158,8 +159,22 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close(websocket.StatusGoingAway, "server shutting down")
 		return
 	}
+	defer h.wg.Done()
 	defer h.unregister(c)
 	c.serve(conn.CloseRead(r.Context()))
+}
+
+// Wait blocks until every client handler has returned, which means each close frame has been
+// written (or the peer is gone), or ctx ends. Call it after Run has returned.
+func (h *Hub) Wait(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() { h.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (h *Hub) isClosed() bool {
@@ -182,6 +197,7 @@ func (h *Hub) register(c *client) bool {
 	}
 	c.enqueueSnapshot(devices, h.now())
 	h.clients[c] = struct{}{}
+	h.wg.Add(1) // under h.mu with the closed check, so it cannot race Wait after shutdown
 	return true
 }
 

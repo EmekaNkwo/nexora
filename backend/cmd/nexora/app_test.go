@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -57,10 +58,19 @@ func TestAppServesLoadedDevicesAndShutsDownCleanly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewApp: %v", err)
 	}
+	if err := app.Ready(ctx); err == nil {
+		t.Fatal("Ready before Run reported nil; the MQTT subscription cannot be active yet")
+	}
 	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	runErr := make(chan error, 1)
 	go func() { runErr <- app.Run(runCtx) }()
+	t.Cleanup(func() { // bounded teardown even when an assertion fails early
+		cancel()
+		select {
+		case <-runErr:
+		case <-time.After(shutdownTimeout):
+		}
+	})
 
 	base := "http://" + app.Addr()
 	waitStatus(t, base+"/readyz", http.StatusOK, 60*time.Second)
@@ -84,8 +94,60 @@ func TestAppServesLoadedDevicesAndShutsDownCleanly(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Run returned %v, want nil on clean shutdown", err)
 		}
-	case <-time.After(15 * time.Second):
+	case <-time.After(shutdownTimeout):
 		t.Fatal("Run did not return within 15s of cancellation")
+	}
+}
+
+func TestFrontStageContextReservesBudgetForLaterStages(t *testing.T) {
+	parent, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	front, cancelFront := frontStageContext(parent)
+	defer cancelFront()
+	parentDeadline, _ := parent.Deadline()
+	frontDeadline, ok := front.Deadline()
+	if !ok {
+		t.Fatal("front stage context has no deadline")
+	}
+	if reserved := parentDeadline.Sub(frontDeadline); reserved < batcherFlushBudget+registryWaitBudget-time.Second {
+		t.Fatalf("front stage leaves only %s for later stages, want about %s", reserved, batcherFlushBudget+registryWaitBudget)
+	}
+}
+
+// A SIGTERM while the broker connection is still being established must not wait out the connect timeout.
+func TestRunHonoursCancelWhileConnectingToBroker(t *testing.T) {
+	dsn := storetest.StartDSN(t)
+	blackhole, err := net.Listen("tcp", "127.0.0.1:0") // accepts TCP, never speaks MQTT
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blackhole.Close()
+	go func() {
+		for {
+			c, err := blackhole.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	cfg := config.Config{
+		DatabaseURL: dsn, MQTTURL: "mqtt://" + blackhole.Addr().String(), HTTPAddr: "127.0.0.1:0",
+		AllowedOrigins: []string{"http://localhost:3000"}, LogLevel: slog.LevelInfo, ReportInterval: 2 * time.Second,
+	}
+	app, err := NewApp(context.Background(), cfg, prometheus.NewRegistry())
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	runErr := make(chan error, 1)
+	go func() { runErr <- app.Run(ctx) }()
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+	select {
+	case <-runErr:
+	case <-time.After(4 * time.Second):
+		t.Fatal("Run ignored cancellation while connecting to the broker")
 	}
 }
 

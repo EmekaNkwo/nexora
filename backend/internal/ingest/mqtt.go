@@ -2,11 +2,12 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"os"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/eclipse/paho.golang/autopaho"
@@ -24,17 +25,85 @@ const (
 	fallbackHostname          = "unknown"
 	qosAtMostOnce        byte = 0
 	qosAtLeastOnce       byte = 1
+	subscribeBackoffMin       = time.Second
+	subscribeBackoffMax       = 30 * time.Second
 	subackFailure        byte = 0x80 // SUBACK reason codes at or above this refuse the filter
 )
 
 // Subscription is a live broker connection plus whether its topic subscription is active.
 type Subscription struct {
 	*autopaho.ConnectionManager
-	subscribed atomic.Bool
+
+	mu         sync.Mutex
+	gen        uint64 // connection generation; bumped on every connect and drop
+	subscribed bool
 }
 
-// Subscribed reports whether the broker connection is up and the last SUBACK accepted every filter.
-func (s *Subscription) Subscribed() bool { return s.subscribed.Load() }
+// Subscribed reports whether the broker connection is up and a SUBACK accepted every filter.
+func (s *Subscription) Subscribed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.subscribed
+}
+
+// connectionUp starts a new connection generation and returns it.
+func (s *Subscription) connectionUp() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gen++
+	s.subscribed = false
+	return s.gen
+}
+
+// connectionDown ends the current generation, invalidating any in-flight subscribe.
+func (s *Subscription) connectionDown() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gen++
+	s.subscribed = false
+}
+
+// current reports whether gen is still the live connection generation.
+func (s *Subscription) current(gen uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gen == gen
+}
+
+// markSubscribed sets the flag only if gen is still live, and reports whether it did.
+func (s *Subscription) markSubscribed(gen uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gen != gen {
+		return false
+	}
+	s.subscribed = true
+	return true
+}
+
+// subscribeLoop calls attempt until it succeeds, backing off from base up to max between
+// failures. It stops when ctx ends or the connection generation changes, and only marks the
+// subscription active if gen is still live when attempt succeeds.
+func (s *Subscription) subscribeLoop(ctx context.Context, gen uint64, base, max time.Duration, attempt func(context.Context) error) {
+	delay := base
+	for s.current(gen) {
+		err := attempt(ctx)
+		if err == nil {
+			s.markSubscribed(gen)
+			return
+		}
+		if !s.current(gen) {
+			return
+		}
+		slog.Error("ingest subscribe failed, will retry", "err", err, "retry_in", delay)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		delay = min(delay*2, max)
+	}
+}
 
 // subscribeAll sends the filters and reports whether the broker accepted all of them.
 func subscribeAll(ctx context.Context, send func(context.Context, *paho.Subscribe) (*paho.Suback, error), filters []paho.SubscribeOptions) error {
@@ -58,7 +127,7 @@ func subscribeAll(ctx context.Context, send func(context.Context, *paho.Subscrib
 func Subscribe(ctx context.Context, brokerURL string, h *Handler) (*Subscription, error) {
 	u, err := url.Parse(brokerURL)
 	if err != nil {
-		return nil, fmt.Errorf("parse broker url %q: %w", brokerURL, err)
+		return nil, fmt.Errorf("parse broker url: %w", redactURLError(err))
 	}
 	host, err := os.Hostname()
 	if err != nil || host == "" {
@@ -78,19 +147,15 @@ func Subscribe(ctx context.Context, brokerURL string, h *Handler) (*Subscription
 		ConnectTimeout:                connectWait,
 		OnConnectionUp: func(cm *autopaho.ConnectionManager, _ *paho.Connack) {
 			// OnConnectionUp must not block, so subscribe from a goroutine.
-			go func() {
+			gen := sub.connectionUp()
+			go sub.subscribeLoop(ctx, gen, subscribeBackoffMin, subscribeBackoffMax, func(ctx context.Context) error {
 				subCtx, cancel := context.WithTimeout(ctx, subscribeTimeout)
 				defer cancel()
-				if err := subscribeAll(subCtx, cm.Subscribe, filters); err != nil {
-					sub.subscribed.Store(false)
-					slog.Error("ingest subscribe failed", "err", err)
-					return
-				}
-				sub.subscribed.Store(true)
-			}()
+				return subscribeAll(subCtx, cm.Subscribe, filters)
+			})
 		},
 		OnConnectionDown: func() bool {
-			sub.subscribed.Store(false)
+			sub.connectionDown()
 			return true // keep reconnecting
 		},
 		OnConnectError: func(err error) { slog.Warn("ingest mqtt connect failed", "err", err) },
@@ -115,7 +180,16 @@ func Subscribe(ctx context.Context, brokerURL string, h *Handler) (*Subscription
 		stopCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer stop()
 		_ = cm.Disconnect(stopCtx) // best effort: stop background reconnect attempts
-		return nil, fmt.Errorf("mqtt broker %s not reachable within %s: %w", brokerURL, connectWait, err)
+		return nil, fmt.Errorf("mqtt broker %s not reachable within %s: %w", u.Redacted(), connectWait, err)
 	}
 	return sub, nil
+}
+
+// redactURLError strips the offending URL (which may hold credentials) from a url.Parse error.
+func redactURLError(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
 }
