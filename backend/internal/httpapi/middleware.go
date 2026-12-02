@@ -70,6 +70,7 @@ func requestLog(next http.Handler) http.Handler {
 // recoverer turns a handler panic into a 500 envelope and logs the stack.
 func recoverer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		defer func() {
 			rv := recover()
 			if rv == nil {
@@ -79,9 +80,12 @@ func recoverer(next http.Handler) http.Handler {
 				panic(rv)
 			}
 			slog.Error("panic in handler", "method", r.Method, "path", r.URL.Path, "panic", rv, "stack", string(debug.Stack()))
-			respondError(w, http.StatusInternalServerError, "internal", "internal error")
+			// Only answer if nothing was written yet (a hijacked or partially written response can't be fixed).
+			if !rec.wroteHeader {
+				respondError(w, http.StatusInternalServerError, "internal", "internal error")
+			}
 		}()
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(rec, r)
 	})
 }
 

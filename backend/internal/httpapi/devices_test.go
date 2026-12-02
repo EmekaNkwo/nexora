@@ -1,9 +1,13 @@
 package httpapi
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -521,15 +525,88 @@ func TestStatusRecorderSupportsHijackAndFlush(t *testing.T) {
 	}
 }
 
-func TestRequestLogOmitsQueryAndPassesThroughHijack(t *testing.T) {
-	var hijackable bool
-	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, hijackable = w.(http.Hijacker)
-	})
-	h := requestLog(inner)
+func TestRequestLogOmitsQuery(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(old)
+	h := requestLog(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/x?secret=1", nil))
+	out := buf.String()
+	if !strings.Contains(out, "path=/x ") || !strings.Contains(out, "status=200") || strings.Contains(out, "secret") {
+		t.Fatalf("log = %q", out)
+	}
+}
+
+type hijackWriter struct {
+	*httptest.ResponseRecorder
+	conn net.Conn
+}
+
+func (h hijackWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) { return h.conn, nil, nil }
+
+func TestRequestLogHijack(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	var got net.Conn
+	var hijackErr error
+	h := requestLog(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		got, _, hijackErr = w.(http.Hijacker).Hijack()
+	}))
+	h.ServeHTTP(hijackWriter{httptest.NewRecorder(), c1}, httptest.NewRequest("GET", "/ws", nil))
+	if hijackErr != nil || got != c1 {
+		t.Fatalf("hijack = %v, %v", got, hijackErr)
+	}
+	// Plain recorder cannot hijack: error, no panic.
+	hijackErr = nil
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/ws", nil))
+	if hijackErr == nil {
+		t.Fatal("expected error from non-hijackable writer")
+	}
+}
+
+func TestRecoverAfterPartialWrite(t *testing.T) {
+	h := recoverer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("partial"))
+		panic("late")
+	}))
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("GET", "/x?secret=1", nil))
-	if !hijackable {
-		t.Fatal("wrapped writer lost Hijacker")
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/x", nil))
+	if rec.Code != 200 || rec.Body.String() != "partial" {
+		t.Fatalf("%d %q", rec.Code, rec.Body)
+	}
+}
+
+func TestPaginationWithTiesAndCaseVariants(t *testing.T) {
+	views := []device.View{
+		{ID: "A-1", Name: "charlie", LastSeen: 300},
+		{ID: "A-2", Name: "Charlie", LastSeen: 300},
+		{ID: "A-3", Name: "CHARLIE", LastSeen: 300},
+		{ID: "A-4", Name: "bravo", LastSeen: 100},
+		{ID: "A-5", Name: "Delta", LastSeen: 100},
+	}
+	h, _ := newTestRouter(t, func(d *Deps) { d.Devices = fakeDevices{views: views} })
+	for _, sort := range []string{"name", "-name", "lastSeen", "-lastSeen"} {
+		_, full := do(t, h, "GET", "/api/v1/devices?sort="+sort, nil)
+		want := ids(t, full)
+		var got []string
+		cursor := ""
+		for range 10 {
+			q := "/api/v1/devices?limit=1&sort=" + sort
+			if cursor != "" {
+				q += "&cursor=" + cursor
+			}
+			_, env := do(t, h, "GET", q, nil)
+			got = append(got, ids(t, env)...)
+			cursor, _ = env.Meta["nextCursor"].(string)
+			if cursor == "" {
+				break
+			}
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") || len(got) != 5 {
+			t.Fatalf("%s: paged %v unpaged %v", sort, got, want)
+		}
 	}
 }

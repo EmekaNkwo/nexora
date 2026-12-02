@@ -44,11 +44,11 @@ func encodeCursor(c cursor) string {
 func decodeCursor(s string) (cursor, error) {
 	b, err := base64.RawURLEncoding.DecodeString(s)
 	if err != nil {
-		return cursor{}, errors.New("malformed cursor")
+		return cursor{}, errors.New("malformed")
 	}
 	var c cursor
 	if err := json.Unmarshal(b, &c); err != nil || c.Sort == "" || c.ID == "" {
-		return cursor{}, errors.New("malformed cursor")
+		return cursor{}, errors.New("malformed")
 	}
 	return c, nil
 }
@@ -87,7 +87,7 @@ func parseListQuery(r *http.Request) (listQuery, string, string) {
 		}
 		if lq.sortField == "lastSeen" {
 			if _, err := strconv.ParseInt(c.Key, 10, 64); err != nil {
-				return lq, "cursor", "malformed cursor"
+				return lq, "cursor", "malformed"
 			}
 		}
 		lq.cursor = &c

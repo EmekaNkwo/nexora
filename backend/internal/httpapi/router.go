@@ -39,6 +39,9 @@ type Deps struct {
 	AllowedOrigins []string
 }
 
+// readyTimeout bounds dependency checks so /readyz cannot hang.
+const readyTimeout = 2 * time.Second
+
 type api struct{ Deps }
 
 // NewRouter builds the HTTP handler with recover, request-log and CORS middleware.
@@ -59,6 +62,8 @@ func NewRouter(d Deps) http.Handler {
 	if d.Stream != nil {
 		mux.Handle("GET /ws", d.Stream)
 	}
+	// Catch-all so unknown paths and wrong methods return the JSON envelope (404 not_found)
+	// instead of the mux's plain-text 404/405, keeping the envelope invariant for all responses.
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { notFound(w, "route") })
 	return requestLog(recoverer(cors(d.AllowedOrigins, mux)))
 }
@@ -68,7 +73,9 @@ func (a *api) healthz(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (a *api) readyz(w http.ResponseWriter, r *http.Request) {
-	if err := a.Ready.Ready(r.Context()); err != nil {
+	ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
+	defer cancel()
+	if err := a.Ready.Ready(ctx); err != nil {
 		internalLog(r, "not ready", err)
 		respondError(w, http.StatusServiceUnavailable, "not_ready", "service not ready")
 		return
