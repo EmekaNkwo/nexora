@@ -1,8 +1,12 @@
 import { EventBus, eventBus as defaultBus } from "@/services/events/eventBus";
+import {
+  emitParsed,
+  isFiniteNumber,
+  isRecord,
+  parseEvent,
+} from "@/services/websocket/eventGuards";
 import type { SocketState, Transport } from "@/services/websocket/transport";
 import { TransportMetrics } from "@/services/websocket/transportMetrics";
-import type { BackendDeviceView } from "@/types/device";
-import type { NexoraEventMap, NexoraEventName } from "@/types/events";
 
 export interface RealSocketOptions {
   readonly url: string;
@@ -15,23 +19,13 @@ export interface RealSocketOptions {
 
 const BASE_BACKOFF_MS = 500;
 const DEFAULT_MAX_BACKOFF_MS = 15_000;
-const SNAPSHOT = "stream.snapshot";
-const TELEMETRY_BATCH = "device.telemetry.batch";
 
 /** An envelope whose shape (but not yet its payload) has been verified. */
 interface WireEnvelope {
   readonly name: string;
-  readonly payload: object;
+  readonly payload: unknown;
   readonly at: number;
   readonly seq: number;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
 }
 
 function parseEnvelope(raw: unknown): WireEnvelope | null {
@@ -44,38 +38,9 @@ function parseEnvelope(raw: unknown): WireEnvelope | null {
   }
   if (!isRecord(parsed)) return null;
   const { name, payload, at, seq } = parsed;
-  if (typeof name !== "string" || !isRecord(payload)) return null;
+  if (typeof name !== "string") return null;
   if (!isFiniteNumber(at) || !isFiniteNumber(seq)) return null;
   return { name, payload, at, seq };
-}
-
-function isBackendDeviceView(value: unknown): value is BackendDeviceView {
-  return (
-    isRecord(value) &&
-    typeof value.id === "string" &&
-    typeof value.name === "string" &&
-    typeof value.type === "string" &&
-    typeof value.model === "string" &&
-    typeof value.firmwareVersion === "string" &&
-    typeof value.status === "string" &&
-    isFiniteNumber(value.lastSeen) &&
-    isRecord(value.location) &&
-    isRecord(value.latest)
-  );
-}
-
-function isSnapshotPayload(payload: object): payload is NexoraEventMap["stream.snapshot"] {
-  const candidate = payload as Record<string, unknown>;
-  return (
-    Array.isArray(candidate.devices) &&
-    candidate.devices.every(isBackendDeviceView) &&
-    isFiniteNumber(candidate.seq)
-  );
-}
-
-function frameCount(payload: object): number | null {
-  const frames = (payload as Record<string, unknown>).frames;
-  return Array.isArray(frames) ? frames.length : null;
 }
 
 /**
@@ -136,10 +101,9 @@ export class RealSocket implements Transport {
   disconnect(reason = "client closed"): void {
     this.stopped = true;
     this.clearReconnectTimer();
-    const hadSocket = this.ws !== null;
     this.discardSocket();
     if (this.state === "disconnected") return;
-    this.markDisconnected(reason, hadSocket);
+    this.markDisconnected(reason);
   }
 
   private open(): void {
@@ -151,7 +115,7 @@ export class RealSocket implements Transport {
     try {
       ws = new Impl(this.url);
     } catch {
-      this.markDisconnected("connect failed", false);
+      this.markDisconnected("connect failed");
       this.scheduleReconnect();
       return;
     }
@@ -160,7 +124,6 @@ export class RealSocket implements Transport {
     // Handlers ignore events from a socket that has since been replaced.
     ws.addEventListener("open", () => {
       if (this.ws !== ws) return;
-      this.attempt = 0;
       this.setState("connected");
       this.metrics.setConnected(true);
       this.bus.emit("socket.connected", { at: Date.now() });
@@ -172,26 +135,24 @@ export class RealSocket implements Transport {
     ws.addEventListener("close", () => {
       if (this.ws !== ws) return;
       this.ws = null;
-      this.markDisconnected("connection closed", true);
+      this.markDisconnected("connection closed");
       this.scheduleReconnect();
     });
   }
 
   private handleMessage(data: unknown): void {
     const envelope = parseEnvelope(data);
-    if (!envelope) {
+    const event = envelope ? parseEvent(envelope.name, envelope.payload) : null;
+    if (!envelope || !event) {
       this.metrics.recordDrop();
+      // A bad snapshot leaves us without a baseline, so start over.
+      if (envelope?.name === "stream.snapshot") this.resync("invalid snapshot");
       return;
     }
 
-    const isSnapshot = envelope.name === SNAPSHOT;
-    if (isSnapshot) {
-      if (!isSnapshotPayload(envelope.payload)) {
-        this.metrics.recordDrop();
-        this.resync("invalid snapshot");
-        return;
-      }
+    if (event.name === "stream.snapshot") {
       this.lastSeq = envelope.seq;
+      this.attempt = 0;
     } else {
       if (this.lastSeq !== 0 && envelope.seq !== this.lastSeq + 1) {
         this.metrics.recordDrop();
@@ -203,27 +164,18 @@ export class RealSocket implements Transport {
 
     const now = Date.now();
     this.metrics.recordLatency(Math.max(0, now - envelope.at), now);
-    const frames = envelope.name === TELEMETRY_BATCH ? frameCount(envelope.payload) : null;
-    if (envelope.name === TELEMETRY_BATCH && frames === null) {
-      this.metrics.recordDrop();
-      return;
+    if (event.name === "device.telemetry.batch") {
+      this.metrics.recordFrames(event.payload.frames.length, now);
+    } else {
+      this.metrics.recordEvent(now);
     }
-    if (frames !== null) this.metrics.recordFrames(frames, now);
-    else this.metrics.recordEvent(now);
-
-    // Boundary cast: the envelope shape is verified above and the payloads
-    // this class reads are checked; the remaining event payloads are defined
-    // by the backend contract and consumed by listeners that own their shape.
-    this.bus.emit(
-      envelope.name as NexoraEventName,
-      envelope.payload as NexoraEventMap[NexoraEventName],
-    );
+    emitParsed(this.bus, event);
   }
 
   /** Drops the current connection and reconnects for a fresh snapshot. */
   private resync(reason: string): void {
     this.discardSocket();
-    this.markDisconnected(reason, true);
+    this.markDisconnected(reason);
     this.scheduleReconnect();
   }
 
@@ -233,11 +185,11 @@ export class RealSocket implements Transport {
     if (ws) ws.close();
   }
 
-  private markDisconnected(reason: string, emit: boolean): void {
+  private markDisconnected(reason: string): void {
     const wasConnected = this.state === "connected";
     this.setState("disconnected");
     this.metrics.setConnected(false);
-    if (emit && (wasConnected || this.stopped)) {
+    if (wasConnected) {
       this.bus.emit("socket.disconnected", { at: Date.now(), reason });
     }
   }

@@ -45,6 +45,26 @@ const envelope = (name: string, payload: object, seq: number, at = Date.now()) =
   seq,
 });
 
+const frame = {
+  deviceId: "A",
+  timestamp: 1,
+  values: { temperature: 4 },
+  connected: true,
+  sequence: 1,
+};
+
+const goodView = {
+  id: "d1",
+  name: "n",
+  type: "temperature-sensor",
+  model: "m",
+  firmwareVersion: "1",
+  location: { lat: 1, lng: 2, site: "s", city: "c", region: "r" },
+  status: "online",
+  lastSeen: 5,
+  latest: { temperature: 3 },
+};
+
 function setup(options: { maxBackoffMs?: number } = {}) {
   const bus = new EventBus({ onListenerError: () => {} });
   const socket = new RealSocket({
@@ -144,6 +164,115 @@ describe("RealSocket", () => {
     expect(last().closed).toBe(false);
   });
 
+  it("drops unknown event names", () => {
+    const { bus, socket } = setup();
+    const any = vi.fn();
+    socket.connect();
+    last().open();
+    bus.onAny(any);
+    last().message(envelope("device.nonsense", {}, 1));
+    expect(any).not.toHaveBeenCalled();
+    expect(socket.metrics.snapshot(Date.now()).droppedFrames).toBe(1);
+  });
+
+  it("drops a telemetry batch containing an invalid frame", () => {
+    const { bus, socket } = setup();
+    const batch = vi.fn();
+    bus.on("device.telemetry.batch", batch);
+    socket.connect();
+    last().open();
+    const bad = [
+      5,
+      { ...frame, values: { bogus: 1 } },
+      { ...frame, values: { temperature: "hot" } },
+      { ...frame, connected: "yes" },
+      { ...frame, timestamp: null },
+    ];
+    bad.forEach((f, i) =>
+      last().message(envelope("device.telemetry.batch", { frames: [frame, f], tick: 1, emittedAt: 1 }, i + 1)),
+    );
+    expect(batch).not.toHaveBeenCalled();
+    expect(socket.metrics.snapshot(Date.now()).droppedFrames).toBeGreaterThanOrEqual(bad.length);
+  });
+
+  it("validates the other phase-1 events", () => {
+    const { bus, socket } = setup();
+    const offline = vi.fn();
+    const patch = vi.fn();
+    bus.on("device.offline", offline);
+    bus.on("device.patch", patch);
+    socket.connect();
+    last().open();
+    last().message(envelope("device.offline", { deviceId: "A", at: 1, reason: "bogus" }, 1));
+    last().message(envelope("device.patch", { patches: [{ id: "A", battery: "x" }] }, 2));
+    expect(offline).not.toHaveBeenCalled();
+    expect(patch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["non-numeric lat", { location: { ...goodView.location, lat: "1" } }],
+    ["missing site", { location: { lat: 1, lng: 2, city: "c", region: "r" } }],
+    ["unknown metric key", { latest: { bogus: 1 } }],
+    ["non-finite metric", { latest: { temperature: null } }],
+    ["bad status", { status: "exploded" }],
+    ["bad type", { type: "toaster" }],
+    ["bad lastSeen", { lastSeen: "now" }],
+  ])("rejects a snapshot device with %s", (_label, override) => {
+    const { bus, socket } = setup();
+    const snapshot = vi.fn();
+    bus.on("stream.snapshot", snapshot);
+    socket.connect();
+    last().open();
+    const first = last();
+    first.message(envelope("stream.snapshot", { devices: [{ ...goodView, ...override }], seq: 1 }, 1));
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(first.closed).toBe(true);
+  });
+
+  it("accepts a well-formed snapshot", () => {
+    const { bus, socket } = setup();
+    const snapshot = vi.fn();
+    bus.on("stream.snapshot", snapshot);
+    socket.connect();
+    last().open();
+    last().message(envelope("stream.snapshot", { devices: [goodView], seq: 1 }, 1));
+    expect(snapshot).toHaveBeenCalledOnce();
+  });
+
+  it("keeps backing off while the server sends malformed snapshots", () => {
+    const { socket } = setup();
+    socket.connect();
+    const bad = envelope("stream.snapshot", { devices: [{ id: 1 }], seq: 1 }, 1);
+    last().open();
+    last().message(bad); // closes, next retry in 500ms
+    vi.advanceTimersByTime(500);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    last().open();
+    last().message(bad); // open must not reset: next retry in 1000ms
+    vi.advanceTimersByTime(999);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+  });
+
+  it("does not record latency for a dropped message", () => {
+    const { socket } = setup();
+    socket.connect();
+    last().open();
+    last().message(envelope("device.nonsense", {}, 1, Date.now() - 500));
+    expect(socket.metrics.snapshot(Date.now()).averageLatencyMs).toBe(0);
+  });
+
+  it("does not emit socket.disconnected when disconnected while connecting", () => {
+    const { bus, socket } = setup();
+    const disconnected = vi.fn();
+    bus.on("socket.disconnected", disconnected);
+    socket.connect();
+    socket.disconnect();
+    expect(disconnected).not.toHaveBeenCalled();
+    expect(socket.connectionState).toBe("disconnected");
+  });
+
   it("resyncs when a snapshot is malformed", () => {
     const { socket } = setup();
     socket.connect();
@@ -189,8 +318,9 @@ describe("RealSocket", () => {
     vi.advanceTimersByTime(1);
     expect(FakeWebSocket.instances).toHaveLength(3);
 
-    // Open resets the attempt counter back to 500ms.
+    // A valid snapshot resets the attempt counter back to 500ms.
     last().open();
+    last().message(envelope("stream.snapshot", { devices: [], seq: 1 }, 1));
     last().fire("close", {});
     vi.advanceTimersByTime(500);
     expect(FakeWebSocket.instances).toHaveLength(4);
@@ -213,7 +343,7 @@ describe("RealSocket", () => {
     last().message(
       envelope(
         "device.telemetry.batch",
-        { frames: [{}, {}] , tick: 1, emittedAt: 1 },
+        { frames: [frame, { ...frame, deviceId: "B" }], tick: 1, emittedAt: 1 },
         1,
         Date.now() - 30,
       ),
