@@ -65,7 +65,7 @@ backend/
 
 ### Libraries
 
-Go 1.23+, stdlib `net/http` routing, `jackc/pgx/v5`, `sqlc`, `pressly/goose`,
+Go 1.27 (matches the local toolchain), stdlib `net/http` routing, `jackc/pgx/v5`, `sqlc`, `pressly/goose`,
 `eclipse/paho.golang` (MQTT v5 with autopaho), `coder/websocket`, `log/slog`,
 `prometheus/client_golang`, `testcontainers-go`.
 
