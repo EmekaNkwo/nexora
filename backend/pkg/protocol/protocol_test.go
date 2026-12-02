@@ -3,6 +3,7 @@ package protocol
 import (
 	"errors"
 	"math"
+	"sort"
 	"testing"
 	"time"
 )
@@ -128,5 +129,37 @@ func TestValidateHelloRejectsMissingFieldsAndBadLongitude(t *testing.T) {
 	}
 	if err := ValidateHello(base); err != nil {
 		t.Fatalf("valid hello rejected: %v", err)
+	}
+}
+
+func TestValidateHelloRejectsNaNCoordinates(t *testing.T) {
+	base := Hello{Type: "gps-tracker", Model: "NX-GT1", Firmware: "1.0.0"}
+	for name, loc := range map[string]Location{
+		"nan latitude":  {Lat: math.NaN(), Lng: 3.4},
+		"nan longitude": {Lat: 6.5, Lng: math.NaN()},
+	} {
+		h := base
+		h.Location = loc
+		if ValidateHello(h) == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+func TestDeviceTypeListIsCopy(t *testing.T) {
+	list := DeviceTypeList()
+	if len(list) != 10 || !sort.StringsAreSorted(list) {
+		t.Fatalf("DeviceTypeList() = %v, want 10 sorted types", list)
+	}
+	list[0] = "toaster"
+	h := Hello{Type: "gps-tracker", Model: "NX-GT1", Firmware: "1.0.0"}
+	if err := ValidateHello(h); err != nil {
+		t.Fatalf("validation affected by mutating returned slice: %v", err)
+	}
+	if err := ValidateHello(Hello{Type: "toaster", Model: "m", Firmware: "f"}); err == nil {
+		t.Fatal("unknown type accepted after list mutation")
+	}
+	if got := DeviceTypeList(); got[0] == "toaster" {
+		t.Fatal("DeviceTypeList returned shared backing storage")
 	}
 }

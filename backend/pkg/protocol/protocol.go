@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -96,9 +97,21 @@ func (m Metric) Key() string {
 	return metricKeys[m]
 }
 
-// DeviceTypes lists the device types accepted in a hello message.
-var DeviceTypes = []string{"temperature-sensor", "humidity-sensor", "gps-tracker", "smart-meter", "industrial-gateway",
-	"cold-storage-sensor", "vehicle-tracker", "motion-sensor", "air-quality-sensor", "energy-monitor"}
+// deviceTypes is the set of device types accepted in a hello message.
+var deviceTypes = map[string]struct{}{
+	"temperature-sensor": {}, "humidity-sensor": {}, "gps-tracker": {}, "smart-meter": {}, "industrial-gateway": {},
+	"cold-storage-sensor": {}, "vehicle-tracker": {}, "motion-sensor": {}, "air-quality-sensor": {}, "energy-monitor": {},
+}
+
+// DeviceTypeList returns a fresh, sorted copy of the accepted device types.
+func DeviceTypeList() []string {
+	out := make([]string, 0, len(deviceTypes))
+	for t := range deviceTypes {
+		out = append(out, t)
+	}
+	sort.Strings(out)
+	return out
+}
 
 // Location is the geographic placement of a device.
 type Location struct {
@@ -202,16 +215,13 @@ func ValidateTelemetry(t Telemetry, now time.Time) ([]Reading, error) {
 
 // ValidateHello checks a registration payload's type, identity fields, and location.
 func ValidateHello(h Hello) error {
-	known := false
-	for _, t := range DeviceTypes {
-		known = known || t == h.Type
-	}
+	_, known := deviceTypes[h.Type]
 	switch {
 	case !known:
 		return fmt.Errorf("unknown device type %q", h.Type)
 	case h.Model == "" || h.Firmware == "":
 		return errors.New("model and fw are required")
-	case h.Location.Lat < -90 || h.Location.Lat > 90 || h.Location.Lng < -180 || h.Location.Lng > 180:
+	case !(h.Location.Lat >= -90 && h.Location.Lat <= 90) || !(h.Location.Lng >= -180 && h.Location.Lng <= 180):
 		return errors.New("location out of range")
 	}
 	return nil
