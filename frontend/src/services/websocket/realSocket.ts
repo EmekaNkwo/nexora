@@ -145,7 +145,10 @@ export class RealSocket implements Transport {
     const event = envelope ? parseEvent(envelope.name, envelope.payload) : null;
     if (!envelope || !event) {
       this.metrics.recordDrop();
-      // A bad snapshot leaves us without a baseline, so start over.
+      // lastSeq is deliberately not advanced for a dropped non-snapshot: the
+      // lost event means local state may be stale, so the next frame shows up
+      // as a sequence gap and forces a resync. A bad snapshot leaves us
+      // without a baseline, so start over immediately.
       if (envelope?.name === "stream.snapshot") this.resync("invalid snapshot");
       return;
     }

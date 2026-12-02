@@ -1,9 +1,9 @@
 import type { EventBus } from "@/services/events/eventBus";
+import { fromBackendView } from "@/services/devices/backendView";
 import {
   DEVICE_STATUSES,
   DEVICE_TYPES,
   type BackendDeviceView,
-  type Device,
   type DeviceActuators,
   type DeviceLocation,
   type DeviceMode,
@@ -110,33 +110,6 @@ function isActuators(value: unknown): value is DeviceActuators {
   );
 }
 
-function isDevice(value: unknown): value is Device {
-  return (
-    isRecord(value) &&
-    isString(value.id) &&
-    isString(value.name) &&
-    isDeviceType(value.type) &&
-    isString(value.model) &&
-    isDeviceStatus(value.status) &&
-    isDeviceLocation(value.location) &&
-    isString(value.groupId) &&
-    isTelemetrySnapshot(value.telemetry) &&
-    isFiniteNumber(value.battery) &&
-    isFiniteNumber(value.signalStrength) &&
-    isString(value.firmwareVersion) &&
-    isFiniteNumber(value.lastSeen) &&
-    isFiniteNumber(value.healthScore) &&
-    isFiniteNumber(value.createdAt) &&
-    isMember(DEVICE_MODES as readonly DeviceMode[], value.mode) &&
-    isActuators(value.actuators) &&
-    isFiniteNumber(value.errorCount) &&
-    isFiniteNumber(value.messageCount) &&
-    Array.isArray(value.tags) &&
-    value.tags.every(isString) &&
-    typeof value.faulty === "boolean"
-  );
-}
-
 function optional<T>(value: unknown, guard: (v: unknown) => v is T): boolean {
   return value === undefined || guard(value);
 }
@@ -160,8 +133,11 @@ function isDevicePatch(value: unknown): value is DevicePatch {
   );
 }
 
+/** Events whose wire payload is already the bus payload. */
+type DirectEventName = Exclude<BackendEventName, "device.provisioned">;
+
 type PayloadGuards = {
-  readonly [K in BackendEventName]: (value: unknown) => value is NexoraEventMap[K];
+  readonly [K in DirectEventName]: (value: unknown) => value is NexoraEventMap[K];
 };
 
 /** Events the backend is allowed to send. Anything else is dropped. */
@@ -203,8 +179,6 @@ const GUARDS: PayloadGuards = {
     isDeviceStatus(v.to) &&
     isFiniteNumber(v.at) &&
     isString(v.reason),
-  "device.provisioned": (v): v is NexoraEventMap["device.provisioned"] =>
-    isRecord(v) && isDevice(v.device),
   "device.patch": (v): v is NexoraEventMap["device.patch"] =>
     isRecord(v) && Array.isArray(v.patches) && v.patches.every(isDevicePatch),
 };
@@ -214,11 +188,19 @@ export type ParsedEvent = {
 }[BackendEventName];
 
 function isBackendEventName(name: string): name is BackendEventName {
-  return Object.prototype.hasOwnProperty.call(GUARDS, name);
+  return name === "device.provisioned" || Object.prototype.hasOwnProperty.call(GUARDS, name);
 }
 
-/** Returns the typed event, or null for an unknown name or invalid payload. */
-export function parseEvent(name: string, payload: unknown): ParsedEvent | null {
+/**
+ * Returns the typed event, or null for an unknown name or invalid payload.
+ * `device.provisioned` arrives as a backend device view and is converted to
+ * the store's `Device` here, so bus listeners see the in-app shape.
+ */
+export function parseEvent(
+  name: string,
+  payload: unknown,
+  now: number = Date.now(),
+): ParsedEvent | null {
   if (!isBackendEventName(name)) return null;
   switch (name) {
     case "stream.snapshot":
@@ -234,7 +216,9 @@ export function parseEvent(name: string, payload: unknown): ParsedEvent | null {
     case "device.status.changed":
       return GUARDS[name](payload) ? { name, payload } : null;
     case "device.provisioned":
-      return GUARDS[name](payload) ? { name, payload } : null;
+      return isRecord(payload) && isBackendDeviceView(payload.device)
+        ? { name, payload: { device: fromBackendView(payload.device, now) } }
+        : null;
     case "device.patch":
       return GUARDS[name](payload) ? { name, payload } : null;
   }

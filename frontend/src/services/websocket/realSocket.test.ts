@@ -164,6 +164,90 @@ describe("RealSocket", () => {
     expect(last().closed).toBe(false);
   });
 
+  it("converts a backend-view device.provisioned into a full Device", () => {
+    const { bus, socket } = setup();
+    const provisioned = vi.fn();
+    bus.on("device.provisioned", provisioned);
+    socket.connect();
+    last().open();
+    last().message(envelope("device.provisioned", { device: goodView }, 1));
+    expect(provisioned).toHaveBeenCalledOnce();
+    const { device } = provisioned.mock.calls[0]![0];
+    expect(device).toMatchObject({
+      id: "d1",
+      mode: "normal",
+      actuators: { fan: false, calibrating: false },
+      groupId: expect.any(String),
+    });
+    expect(device.healthScore).toBeGreaterThanOrEqual(0);
+  });
+
+  it("rejects device.provisioned with an invalid view", () => {
+    const { bus, socket } = setup();
+    const provisioned = vi.fn();
+    bus.on("device.provisioned", provisioned);
+    socket.connect();
+    last().open();
+    last().message(envelope("device.provisioned", { device: { ...goodView, status: "x" } }, 1));
+    expect(provisioned).not.toHaveBeenCalled();
+  });
+
+  it("accepts well-formed device.patch payloads", () => {
+    const { bus, socket } = setup();
+    const patch = vi.fn();
+    bus.on("device.patch", patch);
+    socket.connect();
+    last().open();
+    const full = {
+      id: "A",
+      status: "warning",
+      lastSeen: 9,
+      firmwareVersion: "2",
+      location: goodView.location,
+    };
+    last().message(envelope("device.patch", { patches: [full] }, 1));
+    last().message(envelope("device.patch", { patches: [{ id: "A", status: "online" }] }, 2));
+    expect(patch).toHaveBeenCalledTimes(2);
+    expect(patch.mock.calls[0]![0]).toEqual({ patches: [full] });
+  });
+
+  it("accepts well-formed online, offline, status.changed and lagged events", () => {
+    const { bus, socket } = setup();
+    const seen: string[] = [];
+    bus.onAny((e) => seen.push(e.name));
+    const changed = vi.fn();
+    bus.on("device.status.changed", changed);
+    socket.connect();
+    last().open();
+    const changedPayload = { deviceId: "A", from: "online", to: "warning", at: 1, reason: "r" };
+    last().message(envelope("device.online", { deviceId: "A", at: 1 }, 1));
+    last().message(envelope("device.offline", { deviceId: "A", at: 2, reason: "power" }, 2));
+    last().message(envelope("device.status.changed", changedPayload, 3));
+    last().message(envelope("stream.lagged", { dropped: 2, since: 5 }, 4));
+    expect(seen).toEqual([
+      "socket.connected",
+      "device.online",
+      "device.offline",
+      "device.status.changed",
+      "stream.lagged",
+    ]);
+    expect(changed).toHaveBeenCalledWith(changedPayload);
+  });
+
+  it("resyncs on the frame after a dropped non-snapshot event", () => {
+    const { socket } = setup();
+    socket.connect();
+    last().open();
+    const first = last();
+    first.message(envelope("stream.snapshot", { devices: [], seq: 1 }, 1));
+    first.message(envelope("device.online", { deviceId: 5 }, 2)); // invalid, dropped
+    expect(first.closed).toBe(false);
+    first.message(envelope("device.online", { deviceId: "A", at: 1 }, 3)); // gap
+    expect(first.closed).toBe(true);
+    vi.advanceTimersByTime(500);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
   it("drops unknown event names", () => {
     const { bus, socket } = setup();
     const any = vi.fn();
