@@ -13,11 +13,13 @@ type Faults struct {
 	active      map[string]bool
 	spikes      map[string]bool
 	outageUntil time.Time
+	// outageChanged is closed, and replaced, whenever Outage is called.
+	outageChanged chan struct{}
 }
 
 // NewFaults returns an empty Faults with nothing injected.
 func NewFaults() *Faults {
-	return &Faults{active: make(map[string]bool), spikes: make(map[string]bool)}
+	return &Faults{active: make(map[string]bool), spikes: make(map[string]bool), outageChanged: make(chan struct{})}
 }
 
 // Set turns the escalating sensor fault for device id on or off.
@@ -60,6 +62,8 @@ func (f *Faults) Outage(d time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.outageUntil = time.Now().Add(d)
+	close(f.outageChanged)
+	f.outageChanged = make(chan struct{})
 }
 
 // OutageUntil returns when the current outage ends; the zero time or a past
@@ -73,4 +77,12 @@ func (f *Faults) OutageUntil() time.Time {
 // InOutage reports whether an outage is in force at now.
 func (f *Faults) InOutage(now time.Time) bool {
 	return now.Before(f.OutageUntil())
+}
+
+// OutageNotify returns a channel closed the next time Outage is called, so a
+// device can react to a new outage immediately rather than at its next tick.
+func (f *Faults) OutageNotify() <-chan struct{} {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.outageChanged
 }

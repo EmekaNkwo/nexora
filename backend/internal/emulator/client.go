@@ -98,8 +98,7 @@ func RunDevice(ctx context.Context, d *Device, cfg ClientConfig, faults *Faults)
 		faults = NewFaults()
 	}
 
-	r := &runner{dev: d, addr: addr, interval: cfg.Interval, faults: faults, hello: hello}
-	backoff := backoffInitial
+	r := &runner{dev: d, addr: addr, interval: cfg.Interval, faults: faults, hello: hello, backoff: backoffInitial}
 	for ctx.Err() == nil {
 		if wait := time.Until(faults.OutageUntil()); wait > 0 {
 			sleep(ctx, wait+time.Duration(rand.Int64N(int64(reconnectSpread))))
@@ -110,16 +109,28 @@ func RunDevice(ctx context.Context, d *Device, cfg ClientConfig, faults *Faults)
 			if ctx.Err() != nil {
 				break
 			}
-			slog.Warn("emulator device connect failed", "device", d.ID, "err", err, "retry_in", backoff)
-			sleep(ctx, backoff)
-			backoff = min(backoff*2, backoffMax)
+			delay := r.lossDelay()
+			slog.Warn("emulator device connect failed", "device", d.ID, "err", err, "retry_in", delay)
+			sleep(ctx, delay)
 			continue
 		}
-		backoff = backoffInitial
-		r.serve(ctx, conn)
+		if r.serve(ctx, conn) == endLost {
+			delay := r.lossDelay()
+			slog.Warn("emulator device connection lost", "device", d.ID, "retry_in", delay)
+			sleep(ctx, delay)
+		}
 	}
 	return nil
 }
+
+// serveEnd says why serve returned.
+type serveEnd int
+
+const (
+	endShutdown serveEnd = iota // context cancelled
+	endOutage                   // intentional, injected outage
+	endLost                     // unexpected loss or publish failure
+)
 
 // runner holds the per-device state that survives reconnects.
 type runner struct {
@@ -129,6 +140,19 @@ type runner struct {
 	faults   *Faults
 	hello    protocol.Hello
 	seq      uint64
+	// backoff is the delay before the next redial after an unexpected loss.
+	// It doubles on each consecutive loss and resets once a link proves
+	// healthy by delivering telemetry.
+	backoff time.Duration
+}
+
+// lossDelay returns the jittered (+/-20%) wait before redialing, capped at
+// backoffMax, and advances the backoff for the next consecutive loss.
+func (r *runner) lossDelay() time.Duration {
+	jitter := 0.8 + 0.4*rand.Float64()
+	delay := min(time.Duration(float64(r.backoff)*jitter), backoffMax)
+	r.backoff = min(r.backoff*2, backoffMax)
+	return delay
 }
 
 // link is one live broker connection.
@@ -168,42 +192,58 @@ func (r *runner) connect(ctx context.Context) (*link, error) {
 }
 
 // serve drives one connection until the context ends, an outage begins or the
-// connection drops.
-func (r *runner) serve(ctx context.Context, l *link) {
+// connection drops, and reports which.
+func (r *runner) serve(ctx context.Context, l *link) serveEnd {
 	if err := r.announce(ctx, l); err != nil {
+		if ctx.Err() != nil {
+			r.shutdown(ctx, l)
+			return endShutdown
+		}
 		slog.Warn("emulator device announce failed", "device", r.dev.ID, "err", err)
 		r.abort(l)
-		return
+		return endLost
 	}
 
 	timer := time.NewTimer(r.nextInterval())
 	defer timer.Stop()
 	last := time.Now()
 	for {
+		// Fetch the notification channel before checking, so an outage
+		// started in between is never missed.
+		outageChanged := r.faults.OutageNotify()
+		if r.faults.InOutage(time.Now()) {
+			// Abrupt close, no DISCONNECT: the broker publishes the Will.
+			r.abort(l)
+			return endOutage
+		}
 		select {
 		case <-ctx.Done():
 			r.shutdown(ctx, l)
-			return
+			return endShutdown
 		case <-l.client.Done():
-			return
+			return endLost
+		case <-outageChanged:
+			continue
 		case <-timer.C:
 		}
 
 		now := time.Now()
 		if r.faults.InOutage(now) {
-			// Abrupt close, no DISCONNECT: the broker publishes the Will.
 			r.abort(l)
-			return
+			return endOutage
 		}
 		dt := min(now.Sub(last).Seconds(), maxStepSeconds)
 		last = now
 		if err := r.publishTelemetry(ctx, l, now, dt); err != nil {
-			if ctx.Err() == nil {
-				slog.Warn("emulator device publish failed", "device", r.dev.ID, "err", err)
+			if ctx.Err() != nil {
+				r.shutdown(ctx, l)
+				return endShutdown
 			}
+			slog.Warn("emulator device publish failed", "device", r.dev.ID, "err", err)
 			r.abort(l)
-			return
+			return endLost
 		}
+		r.backoff = backoffInitial // link proved healthy
 		timer.Reset(r.nextInterval())
 	}
 }
@@ -248,6 +288,9 @@ func (r *runner) abort(l *link) {
 func (r *runner) shutdown(ctx context.Context, l *link) {
 	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancel()
+	// Bound the final writes (including DISCONNECT) so a dead peer cannot
+	// stall shutdown.
+	_ = l.conn.SetWriteDeadline(time.Now().Add(shutdownTimeout))
 	status := protocol.Status{State: stateOffline, Reason: reasonPower, TS: time.Now().UnixMilli()}
 	if err := publishJSON(bg, l.client, protocol.Topic(r.dev.ID, protocol.KindStatus), qosAtLeastOnce, true, status); err != nil {
 		slog.Warn("emulator device shutdown status failed", "device", r.dev.ID, "err", err)

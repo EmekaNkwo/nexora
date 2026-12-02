@@ -153,6 +153,9 @@ func TestStepFaultRaisesTemperature(t *testing.T) {
 			break
 		}
 	}
+	if dev == nil {
+		t.Fatal("no industrial-gateway device in fleet")
+	}
 	faults := NewFaults()
 	faults.Set(dev.ID, true)
 	now := time.UnixMilli(1_700_000_000_000)

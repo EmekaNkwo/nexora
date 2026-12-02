@@ -166,7 +166,7 @@ func (d *Device) Step(now time.Time, dt float64, faults *Faults) map[string]floa
 		faultActive = faults.Active(d.ID)
 		spike = faults.TakeSpike(d.ID)
 	}
-	d.advance(now, dt, faultActive, boolToFloat(spike))
+	d.advance(now, dt, faultActive, spikeFactor(spike))
 
 	readings := make(map[string]float64, len(d.Metrics))
 	for _, key := range d.Metrics {
@@ -175,16 +175,16 @@ func (d *Device) Step(now time.Time, dt float64, faults *Faults) map[string]floa
 	return readings
 }
 
-func boolToFloat(b bool) float64 {
+func spikeFactor(b bool) float64 {
 	if b {
 		return injectedSpikeFactor
 	}
 	return 0
 }
 
-// advance steps every signal. spikeFactor, when non-zero, adds an impulse of
+// advance steps every signal. factor, when non-zero, adds an impulse of
 // that multiple of each metric's spike magnitude.
-func (d *Device) advance(now time.Time, dt float64, faultActive bool, spikeFactor float64) {
+func (d *Device) advance(now time.Time, dt float64, faultActive bool, factor float64) {
 	for _, key := range d.Metrics {
 		cfg := d.Profile[key]
 		next := StepSignal(cfg, d.State[key], StepContext{
@@ -193,7 +193,7 @@ func (d *Device) advance(now time.Time, dt float64, faultActive bool, spikeFacto
 			Ambient:     ambientForMetric(key, d.Site, now, cfg),
 			FaultActive: faultActive,
 		})
-		next.Spike += spikeFactor * cfg.SpikeMagnitude
+		next.Spike += factor * cfg.SpikeMagnitude
 		d.State[key] = next
 	}
 	if d.mobile && d.speedKmh > 0 {

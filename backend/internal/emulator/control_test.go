@@ -46,7 +46,7 @@ func TestControlRejectsBadInput(t *testing.T) {
 		{"unknown field", "/faults/LAG-1000", `{"active":true,"x":1}`},
 		{"missing active", "/faults/LAG-1000", `{}`},
 		{"bad id", "/faults/bad%20id", `{"active":true}`},
-		{"oversized body", "/faults/LAG-1000", `{"active":true,"pad":"` + strings.Repeat("x", 4096) + `"}`},
+		{"oversized body", "/faults/LAG-1000", `{"active":true}` + strings.Repeat(" ", 4096)},
 		{"outage zero", "/outage", `{"seconds":0}`},
 		{"outage too long", "/outage", `{"seconds":601}`},
 		{"outage bad json", "/outage", `nope`},

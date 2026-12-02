@@ -142,7 +142,7 @@ func TestRunDeviceAgainstBroker(t *testing.T) {
 	var runErr error
 	go func() {
 		defer close(done)
-		runErr = RunDevice(ctx, dev, ClientConfig{BrokerURL: broker, Interval: 200 * time.Millisecond}, faults)
+		runErr = RunDevice(ctx, dev, ClientConfig{BrokerURL: broker, Interval: 3 * time.Second}, faults)
 	}()
 	t.Cleanup(func() { cancel(); <-done })
 
@@ -164,7 +164,7 @@ func TestRunDeviceAgainstBroker(t *testing.T) {
 
 	var seqs []uint64
 	for len(seqs) < 3 {
-		m := expect(t, msgs, 5*time.Second, "telemetry", isKind(dev.ID, protocol.KindTelemetry))
+		m := expect(t, msgs, 8*time.Second, "telemetry", isKind(dev.ID, protocol.KindTelemetry))
 		var tel protocol.Telemetry
 		if err := json.Unmarshal(m.payload, &tel); err != nil {
 			t.Fatal(err)
@@ -192,7 +192,7 @@ func TestRunDeviceAgainstBroker(t *testing.T) {
 		t.Errorf("will took %s; expected an immediate publish after an abrupt close", elapsed)
 	}
 	expect(t, msgs, 10*time.Second, "online after outage", isStatus(dev.ID, "online", ""))
-	expect(t, msgs, 5*time.Second, "telemetry after outage", isKind(dev.ID, protocol.KindTelemetry))
+	expect(t, msgs, 8*time.Second, "telemetry after outage", isKind(dev.ID, protocol.KindTelemetry))
 
 	cancel()
 	expect(t, msgs, 5*time.Second, "offline/power on shutdown", isStatus(dev.ID, "offline", "power"))
@@ -218,5 +218,65 @@ func TestRunDeviceRejectsBadConfig(t *testing.T) {
 		if err := RunDevice(context.Background(), dev, cfg, NewFaults()); err == nil {
 			t.Errorf("%s: expected error", name)
 		}
+	}
+}
+
+func TestLossDelayGrowsAndIsCapped(t *testing.T) {
+	r := &runner{backoff: backoffInitial}
+	var prevNominal time.Duration
+	for i := 0; i < 12; i++ {
+		nominal := r.backoff
+		delay := r.lossDelay()
+		if delay < time.Duration(float64(nominal)*0.8) || delay > backoffMax {
+			t.Fatalf("loss %d: delay %s outside [0.8*%s, %s]", i, delay, nominal, backoffMax)
+		}
+		if nominal < prevNominal {
+			t.Fatalf("loss %d: backoff shrank from %s to %s", i, prevNominal, nominal)
+		}
+		prevNominal = nominal
+	}
+	if r.backoff != backoffMax {
+		t.Fatalf("backoff = %s, want cap %s", r.backoff, backoffMax)
+	}
+	if first, second := (&runner{backoff: backoffInitial}), (&runner{backoff: 2 * backoffInitial}); first.lossDelay() >= second.lossDelay() {
+		t.Fatal("a later loss must wait longer than an earlier one")
+	}
+}
+
+// TestRunDeviceBacksOffAfterLoss runs two devices with the same id: each
+// connect takes over the other's session, so both are repeatedly kicked off.
+// Without backoff that is a tight redial loop.
+func TestRunDeviceBacksOffAfterLoss(t *testing.T) {
+	broker := startMosquitto(t)
+	msgs := observe(t, broker)
+	dev1, dev2 := NewFleet(1, 1)[0], NewFleet(1, 1)[0]
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	for _, d := range []*Device{dev1, dev2} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = RunDevice(ctx, d, ClientConfig{BrokerURL: broker, Interval: time.Hour}, NewFaults())
+		}()
+	}
+	time.Sleep(4 * time.Second)
+	cancel()
+	wg.Wait()
+	hellos := 0
+	for {
+		select {
+		case m := <-msgs:
+			if m.topic == protocol.Topic(dev1.ID, protocol.KindHello) {
+				hellos++
+			}
+			continue
+		default:
+		}
+		break
+	}
+	// Doubling backoff from 250 ms allows well under 12 connects in 4 s per
+	// device; a hot loop would produce hundreds.
+	if hellos > 24 {
+		t.Fatalf("%d hellos in 4s: redial loop is not backing off", hellos)
 	}
 }
