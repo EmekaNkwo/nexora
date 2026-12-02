@@ -58,14 +58,14 @@ backend/
   internal/ingest/     MQTT subscriber → telemetry/device
   internal/stream/     WebSocket hub, snapshot, per-client backpressure
   internal/httpapi/    handlers, response envelope, middleware
-  internal/store/      sqlc-generated queries, migrations (goose)
+  internal/store/      pgx repositories, embedded goose migrations
   internal/emulator/   signals (OU process), profiles, fleet, faults
   pkg/protocol/        MQTT topic names + payload structs shared by server and emulator
 ```
 
 ### Libraries
 
-Go 1.27 (matches the local toolchain), stdlib `net/http` routing, `jackc/pgx/v5`, `sqlc`, `pressly/goose`,
+Go 1.27 (matches the local toolchain), stdlib `net/http` routing, `jackc/pgx/v5` (hand-written queries behind repository interfaces; sqlc dropped — its parser needs cgo and Phase 1 has ~6 queries), `pressly/goose/v3` (embedded migrations),
 `eclipse/paho.golang` (MQTT v5 with autopaho), `coder/websocket`, `log/slog`,
 `prometheus/client_golang`, `testcontainers-go`.
 
@@ -207,7 +207,7 @@ TDD throughout; 80%+ coverage on `internal/` and `pkg/`.
 
 - Root `docker-compose.yml`: `timescaledb`, `mosquitto` (anonymous, bound to localhost for
   Phase 1), `nexora`, `emulator`.
-- `backend/Makefile`: `dev`, `test`, `lint`, `sqlc`, `migrate`.
+- `backend/Makefile`: `dev`, `test`, `lint`, `migrate`.
 - Multi-stage Dockerfiles producing distroless images.
 
 ## Risks
