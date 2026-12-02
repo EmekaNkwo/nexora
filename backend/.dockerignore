@@ -1,0 +1,13 @@
+.git
+.gitignore
+docs
+Makefile
+.golangci.yml
+*.md
+*.out
+*.test
+coverage*
+cover*.html
+.env
+.env.*
+*.env
