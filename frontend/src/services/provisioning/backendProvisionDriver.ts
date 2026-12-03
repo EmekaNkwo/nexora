@@ -96,9 +96,10 @@ export class BackendProvisionDriver {
     const waiter = this.watch(request.id);
     try {
       // A changed request must register again rather than silently keep the
-      // backend's stale name/location.
-      if (this.registered.get(request.id) !== signatureOf(request)) {
-        this.registered.delete(request.id);
+      // backend's stale name/location. The earlier registration is kept, so
+      // reverting to the original details can still power the device on.
+      const earlier = this.registered.get(request.id);
+      if (earlier !== signatureOf(request)) {
         publish("registering");
         let result: RegisterResult;
         try {
@@ -109,7 +110,10 @@ export class BackendProvisionDriver {
         // A 409 after a lost registration response also lands here: the
         // operator sees "already registered" and must pick another id.
         if (result.kind === "exists") {
-          const message = `${request.id} is already registered`;
+          const message =
+            earlier === undefined
+              ? `${request.id} is already registered`
+              : `${request.id} is already registered; its details can't be changed. Restore them to retry, or use a new ID.`;
           publish("failed", message);
           return { kind: "formError", field: "id", message };
         }

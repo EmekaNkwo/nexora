@@ -208,6 +208,23 @@ describe("BackendProvisionDriver", () => {
     expect(register).toHaveBeenCalledTimes(2);
   });
 
+  it("can still power on the original request after a changed resubmit is rejected", async () => {
+    powerOn.mockRejectedValueOnce(new Error("down"));
+    await driver.provision(REQUEST);
+    register.mockResolvedValueOnce({ kind: "exists" });
+    const changed = await driver.provision({ ...REQUEST, name: "Renamed device" });
+    expect(changed).toMatchObject({ kind: "formError", field: "id" });
+    if (changed.kind === "formError") expect(changed.message).toMatch(/can't be changed/);
+
+    const original = driver.provision(REQUEST);
+    await vi.advanceTimersByTimeAsync(0);
+    online();
+    await original;
+    expect(register).toHaveBeenCalledTimes(2);
+    expect(powerOn).toHaveBeenCalledTimes(2);
+    expect(jobs.at(-1)?.stage).toBe("online");
+  });
+
   it("forgets the registration once the device is online", async () => {
     isOnline.mockReturnValue(true);
     await driver.provision(REQUEST);
