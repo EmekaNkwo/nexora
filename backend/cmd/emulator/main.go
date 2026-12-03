@@ -87,9 +87,12 @@ func run(opts options) error {
 	defer stop()
 
 	faults := emulator.NewFaults()
+	var wg sync.WaitGroup
+	cfg := emulator.ClientConfig{BrokerURL: opts.broker, Interval: opts.interval}
+	runner := emulator.NewRunner(ctx, &wg, cfg, faults, uint32(opts.seed)) //nolint:gosec // G115: parseOptions rejects seeds above 1<<32-1
 	srv := &http.Server{
 		Addr:              opts.control,
-		Handler:           emulator.ControlHandler(faults, opts.allowedOrigins),
+		Handler:           emulator.ControlHandlerWithRunner(faults, opts.allowedOrigins, runner),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	serverErr := make(chan error, 1)
@@ -101,9 +104,7 @@ func run(opts options) error {
 	slog.Info("control api listening", "addr", opts.control)
 
 	fleet := emulator.NewFleet(uint32(opts.seed), opts.devices) //nolint:gosec // G115: parseFlags rejects seeds above 1<<32-1
-	cfg := emulator.ClientConfig{BrokerURL: opts.broker, Interval: opts.interval}
-	var wg sync.WaitGroup
-	startFleet(ctx, fleet, cfg, faults, opts.connectRate, &wg)
+	startFleet(ctx, fleet, runner, opts.connectRate, &wg)
 	slog.Info("fleet started", "devices", len(fleet), "broker", opts.broker)
 
 	var runErr error
@@ -123,9 +124,9 @@ func run(opts options) error {
 	return runErr
 }
 
-// startFleet launches one goroutine per device, paced by a ticker so a large
+// startFleet starts every device on the runner, paced by a ticker so a large
 // fleet does not open every connection at once.
-func startFleet(ctx context.Context, fleet []*emulator.Device, cfg emulator.ClientConfig, faults *emulator.Faults, perSecond int, wg *sync.WaitGroup) {
+func startFleet(ctx context.Context, fleet []*emulator.Device, runner *emulator.Runner, perSecond int, wg *sync.WaitGroup) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -137,13 +138,9 @@ func startFleet(ctx context.Context, fleet []*emulator.Device, cfg emulator.Clie
 				return
 			case <-ticker.C:
 			}
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				if err := emulator.RunDevice(ctx, d, cfg, faults); err != nil {
-					slog.Error("device stopped", "device", d.ID, "err", err)
-				}
-			}()
+			if err := runner.Start(d); err != nil {
+				slog.Error("fleet device not started", "device", d.ID, "err", err)
+			}
 		}
 	}()
 }
