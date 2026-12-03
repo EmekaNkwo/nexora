@@ -1,4 +1,5 @@
-package main
+// Package app wires the Nexora components (store, ingest, registry, hub, HTTP API) into one runnable server.
+package app
 
 import (
 	"context"

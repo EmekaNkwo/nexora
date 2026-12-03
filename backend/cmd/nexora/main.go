@@ -11,6 +11,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/EmekaNkwo/nexora/backend/internal/app"
 	"github.com/EmekaNkwo/nexora/backend/internal/config"
 )
 
@@ -29,13 +30,13 @@ func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	app, err := NewApp(ctx, cfg, prometheus.NewRegistry())
+	a, err := app.NewApp(ctx, cfg, prometheus.NewRegistry())
 	if err != nil {
 		slog.Error("startup failed", "err", err)
 		return 1
 	}
-	slog.Info("nexora listening", "addr", app.Addr())
-	if err := app.Run(ctx); err != nil {
+	slog.Info("nexora listening", "addr", a.Addr())
+	if err := a.Run(ctx); err != nil {
 		slog.Error("server stopped with error", "err", err)
 		return 1
 	}
