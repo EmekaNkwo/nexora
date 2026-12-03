@@ -20,6 +20,12 @@ func TestParseOptions(t *testing.T) {
 			func(o options) bool {
 				return o.devices == 5 && o.seed == 7 && o.interval == 250*time.Millisecond && o.connectRate == 10
 			}},
+		{"backend default empty", nil, false, func(o options) bool { return o.backend == "" }},
+		{"backend set", []string{"--backend", "http://nexora:8080"}, false, func(o options) bool { return o.backend == "http://nexora:8080" }},
+		{"backend trailing slash", []string{"--backend", "http://nexora:8080/"}, false, func(o options) bool { return o.backend == "http://nexora:8080" }},
+		{"backend bad scheme", []string{"--backend", "ftp://nexora"}, true, nil},
+		{"backend no host", []string{"--backend", "http://"}, true, nil},
+		{"backend garbage", []string{"--backend", "nexora:8080"}, true, nil},
 		{"origins default", nil, false, func(o options) bool {
 			return len(o.allowedOrigins) == 1 && o.allowedOrigins[0] == "http://localhost:3000"
 		}},

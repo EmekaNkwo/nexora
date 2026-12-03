@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -26,6 +28,9 @@ type options struct {
 	broker      string
 	connectRate int
 	control     string
+	// backend is the backend base URL used to restore provisioned devices;
+	// empty disables restore.
+	backend string
 
 	allowedOrigins []string
 }
@@ -39,6 +44,7 @@ func parseOptions(args []string) (options, error) {
 	fs.StringVar(&o.broker, "broker", "mqtt://127.0.0.1:1883", "MQTT broker URL")
 	fs.IntVar(&o.connectRate, "connect-rate", 200, "device connections started per second")
 	fs.StringVar(&o.control, "control", "127.0.0.1:8090", "fault-injection API listen address")
+	fs.StringVar(&o.backend, "backend", "", "backend base URL (e.g. http://nexora:8080); when set, devices registered through its API are powered on at start")
 	origins := fs.String("allowed-origins", "http://localhost:3000", "comma-separated browser origins allowed to call the control API")
 	if err := fs.Parse(args); err != nil {
 		return o, err
@@ -48,6 +54,11 @@ func parseOptions(args []string) (options, error) {
 		return o, err
 	}
 	o.allowedOrigins = parsed
+	backend, err := parseBackendURL(o.backend)
+	if err != nil {
+		return o, err
+	}
+	o.backend = backend
 	switch {
 	case o.devices < 1:
 		return o, fmt.Errorf("--devices must be at least 1, got %d", o.devices)
@@ -59,6 +70,19 @@ func parseOptions(args []string) (options, error) {
 		return o, fmt.Errorf("--connect-rate must be 1-1000000, got %d", o.connectRate)
 	}
 	return o, nil
+}
+
+// parseBackendURL validates --backend and strips any trailing slash. Empty is
+// allowed and means no restore.
+func parseBackendURL(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("--backend must be an http(s) URL with a host, got %q", raw)
+	}
+	return strings.TrimRight(raw, "/"), nil
 }
 
 func main() {
@@ -106,6 +130,16 @@ func run(opts options) error {
 	fleet := emulator.NewFleet(uint32(opts.seed), opts.devices) //nolint:gosec // G115: parseFlags rejects seeds above 1<<32-1
 	startFleet(ctx, fleet, runner, opts.connectRate, &wg)
 	slog.Info("fleet started", "devices", len(fleet), "broker", opts.broker)
+
+	if opts.backend != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := emulator.Restore(ctx, runner, emulator.RestoreConfig{BackendURL: opts.backend}); err != nil && ctx.Err() == nil {
+				slog.Error("restoring provisioned devices failed", "err", err)
+			}
+		}()
+	}
 
 	var runErr error
 	select {

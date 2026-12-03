@@ -83,12 +83,6 @@ type PowerOnRequest struct {
 
 // PowerOn validates req, builds the device and starts it on the runner.
 func (r *Runner) PowerOn(req PowerOnRequest) error {
-	if !protocol.ValidDeviceID(req.ID) {
-		return fmt.Errorf("%w: invalid device id", ErrInvalidProvision)
-	}
-	if req.Firmware == "" || len(req.Firmware) > protocol.MaxIdentLen {
-		return fmt.Errorf("%w: firmwareVersion must be 1-%d characters", ErrInvalidProvision, protocol.MaxIdentLen)
-	}
 	site, ok := SiteByID(req.SiteID)
 	if !ok {
 		return fmt.Errorf("%w: unknown site %q", ErrInvalidProvision, req.SiteID)
@@ -97,6 +91,12 @@ func (r *Runner) PowerOn(req PowerOnRequest) error {
 }
 
 func (r *Runner) startProvisioned(id, deviceType, model, firmware string, site Site) error {
+	if !protocol.ValidDeviceID(id) {
+		return fmt.Errorf("%w: invalid device id", ErrInvalidProvision)
+	}
+	if firmware == "" || len(firmware) > protocol.MaxIdentLen {
+		return fmt.Errorf("%w: firmwareVersion must be 1-%d characters", ErrInvalidProvision, protocol.MaxIdentLen)
+	}
 	if r.Running(id) {
 		return ErrAlreadyRunning
 	}
