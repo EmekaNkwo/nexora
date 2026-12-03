@@ -137,10 +137,7 @@ func (r *Registry) Hello(_ context.Context, id string, h protocol.Hello) error {
 
 // Status applies a device-reported state, emitting events only when it changes. Unknown devices are ignored.
 func (r *Registry) Status(_ context.Context, id string, s protocol.Status) {
-	at := s.TS
-	if at == 0 {
-		at = r.now().UnixMilli()
-	}
+	at := r.now().UnixMilli() // server time: the device-reported s.TS is untrusted and ignored
 	r.mu.Lock()
 	v, ok := r.devices[id]
 	if !ok {
@@ -152,12 +149,12 @@ func (r *Registry) Status(_ context.Context, id string, s protocol.Status) {
 	switch s.State {
 	case statusOnline:
 		if v.Status != statusOnline {
-			v.LastSeen = r.now().UnixMilli()
-			evs = r.transition(v, statusOnline, "", orDefault(s.Reason, reasonStatus), at)
+			v.LastSeen = at
+			evs = r.transition(v, statusOnline, "", allowedReason(s.Reason, reasonStatus), at)
 		}
 	case statusOffline:
 		if v.Status != statusOffline {
-			evs = r.transition(v, statusOffline, mapOfflineReason(s.Reason), orDefault(s.Reason, reasonSignalLoss), at)
+			evs = r.transition(v, statusOffline, mapOfflineReason(s.Reason), allowedReason(s.Reason, reasonSignalLoss), at)
 		}
 	}
 	lastSeen := v.LastSeen
@@ -167,8 +164,8 @@ func (r *Registry) Status(_ context.Context, id string, s protocol.Status) {
 	r.finish(id, to, lastSeen, evs)
 }
 
-// Observe records accepted readings, rejecting unknown devices and non-increasing sequence numbers.
-func (r *Registry) Observe(id string, seq uint64, ts time.Time, rs []protocol.Reading) error {
+// Observe records accepted readings (lastSeen is server receive time; the frame ts is ignored), rejecting unknown devices and non-increasing sequence numbers.
+func (r *Registry) Observe(id string, seq uint64, _ time.Time, rs []protocol.Reading) error {
 	r.mu.Lock()
 	v, ok := r.devices[id]
 	if !ok {
@@ -181,7 +178,8 @@ func (r *Registry) Observe(id string, seq uint64, ts time.Time, rs []protocol.Re
 		return &protocol.ValidationError{Reason: protocol.ReasonStaleSeq, Detail: fmt.Sprintf("%s seq %d <= %d", id, seq, last)}
 	}
 	v.Seq = seq
-	v.LastSeen = ts.UnixMilli()
+	now := r.now().UnixMilli()
+	v.LastSeen = now // receive time, not the frame ts: a skewed or replayed ts must not make a live device look stale
 	for _, rd := range rs {
 		if key := rd.Metric.Key(); key != "" {
 			v.Latest[key] = rd.Value
@@ -189,7 +187,7 @@ func (r *Registry) Observe(id string, seq uint64, ts time.Time, rs []protocol.Re
 	}
 	var evs []event
 	if v.Status != statusOnline {
-		evs = r.transition(v, statusOnline, "", reasonTelemetry, r.now().UnixMilli())
+		evs = r.transition(v, statusOnline, "", reasonTelemetry, now)
 	}
 	lastSeen, to := v.LastSeen, v.Status
 	r.mu.Unlock()
@@ -260,11 +258,13 @@ func (r *Registry) transition(v *View, to, offlineReason, statusReason string, a
 	return []event{first, {bus.EventStatusChanged, StatusChangedEvent{DeviceID: v.ID, From: from, To: to, At: at, Reason: statusReason}}}
 }
 
-func orDefault(s, def string) string {
-	if s == "" {
-		return def
+// allowedReason passes a device-reported reason through only if it is a known one; anything else
+// (including empty) becomes def, so untrusted text never reaches subscribers.
+func allowedReason(reason, def string) string {
+	if offlineReasons[reason] || reason == reasonTelemetry || reason == reasonStatus {
+		return reason
 	}
-	return s
+	return def
 }
 
 func mapOfflineReason(reason string) string {
@@ -304,7 +304,8 @@ func (r *Registry) persist(what, id string, fn func(context.Context) error) {
 }
 
 // Wait blocks until outstanding background persistence finishes or ctx is done, returning ctx.Err() in that case.
-// Call it during graceful shutdown so in-flight status writes are not dropped.
+// Call it during graceful shutdown so in-flight status writes are not dropped. Stop every producer
+// (MQTT handlers, the sweeper) before calling Wait, or a late Add can race it.
 func (r *Registry) Wait(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() { r.wg.Wait(); close(done) }()

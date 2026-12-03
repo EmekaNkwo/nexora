@@ -190,7 +190,7 @@ func TestStatusReasonMappingAndUnknownDevice(t *testing.T) {
 	r.Status(ctx, "LAG-1000", protocol.Status{State: "online", TS: 1000})
 	r.Status(ctx, "LAG-1000", protocol.Status{State: "offline", Reason: "cosmic-rays", TS: 1002})
 	off := rec.payloads[len(rec.payloads)-2].(OfflineEvent)
-	if off.Reason != "signal-loss" || off.At != 1002 {
+	if off.Reason != "signal-loss" || off.At != 1000 {
 		t.Fatalf("offline %+v", off)
 	}
 	r.Status(ctx, "LAG-1000", protocol.Status{State: "online", TS: 1003})
@@ -221,8 +221,13 @@ func TestMarkStale(t *testing.T) {
 		_ = r.Hello(ctx, id, hello)
 		r.Status(ctx, id, protocol.Status{State: "online"})
 	}
-	_ = r.Observe("A-1", 1, time.UnixMilli(99_000), []protocol.Reading{{Metric: 1, Value: 1}})
-	_ = r.Observe("B-1", 1, time.UnixMilli(50_000), []protocol.Reading{{Metric: 1, Value: 1}})
+	// lastSeen is server receive time, so make B-1 genuinely old by advancing the clock.
+	clock := time.UnixMilli(50_000)
+	r.now = func() time.Time { return clock }
+	_ = r.Observe("B-1", 1, time.UnixMilli(99_000), []protocol.Reading{{Metric: 1, Value: 1}})
+	clock = time.UnixMilli(99_000)
+	_ = r.Observe("A-1", 1, time.UnixMilli(1), []protocol.Reading{{Metric: 1, Value: 1}})
+	clock = now
 	before := len(rec.names())
 	ids := r.MarkStale(time.UnixMilli(94_000))
 	if len(ids) != 1 || ids[0] != "B-1" {
@@ -237,6 +242,27 @@ func TestMarkStale(t *testing.T) {
 	}
 	if ids := r.MarkStale(time.UnixMilli(94_000)); len(ids) != 0 {
 		t.Fatalf("second sweep %v", ids)
+	}
+}
+
+func TestObserveUsesServerTimeForLastSeen(t *testing.T) {
+	now := time.UnixMilli(200_000)
+	r, rec := newReg(now)
+	_ = r.Hello(context.Background(), "LAG-1000", hello)
+	// A frame stamped hours ago (within the accepted skew window) must not make the device stale.
+	oldTS := now.Add(-3 * time.Hour)
+	if err := r.Observe("LAG-1000", 1, oldTS, []protocol.Reading{{Metric: 1, Value: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := r.Get("LAG-1000"); v.LastSeen != now.UnixMilli() {
+		t.Fatalf("lastSeen %d, want server time %d", v.LastSeen, now.UnixMilli())
+	}
+	before := len(rec.names())
+	if ids := r.MarkStale(now.Add(-6 * time.Second)); len(ids) != 0 {
+		t.Fatalf("freshly received device marked stale: %v", ids)
+	}
+	if len(rec.names()) != before {
+		t.Fatalf("flap events %v", rec.names()[before:])
 	}
 }
 
@@ -310,4 +336,29 @@ func TestWaitHonoursContext(t *testing.T) {
 	}
 	close(w.release)
 	mustWait(t, r)
+}
+
+func TestStatusEventsUseServerTimeAndWhitelistReason(t *testing.T) {
+	r, rec := newReg(time.UnixMilli(5000))
+	ctx := context.Background()
+	_ = r.Hello(ctx, "LAG-1000", hello)
+	r.Status(ctx, "LAG-1000", protocol.Status{State: "online", Reason: "<script>alert(1)</script>", TS: 42})
+	on := rec.payloads[1].(OnlineEvent)
+	onChanged := rec.payloads[2].(StatusChangedEvent)
+	if on.At != 5000 || onChanged.At != 5000 {
+		t.Fatalf("online at %d / %d, want server time 5000", on.At, onChanged.At)
+	}
+	if onChanged.Reason != "status" {
+		t.Fatalf("unlisted online reason leaked: %q", onChanged.Reason)
+	}
+	r.Status(ctx, "LAG-1000", protocol.Status{State: "offline", Reason: "cosmic-rays", TS: 43})
+	offChanged := rec.payloads[len(rec.payloads)-1].(StatusChangedEvent)
+	if offChanged.Reason != "signal-loss" || offChanged.At != 5000 {
+		t.Fatalf("offline changed %+v", offChanged)
+	}
+	r.Status(ctx, "LAG-1000", protocol.Status{State: "online"})
+	r.Status(ctx, "LAG-1000", protocol.Status{State: "offline", Reason: "power"})
+	if got := rec.payloads[len(rec.payloads)-1].(StatusChangedEvent).Reason; got != "power" {
+		t.Fatalf("whitelisted reason dropped: %q", got)
+	}
 }

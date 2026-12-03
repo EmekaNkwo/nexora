@@ -239,3 +239,23 @@ func TestNewFleetMatchesTypeScript(t *testing.T) {
 		}
 	}
 }
+
+// TestFleetPayloadsWithinProtocolCaps guards the emulator against the protocol's length caps on
+// device-supplied strings (hello fields, status reason and firmware).
+func TestFleetPayloadsWithinProtocolCaps(t *testing.T) {
+	for _, d := range NewFleet(24301, 500) {
+		h := protocol.Hello{Type: d.Type, Model: d.Model, Firmware: d.Firmware,
+			Location: protocol.Location{Lat: d.Lat, Lng: d.Lng, Site: d.Site.Name, City: d.Site.City, Region: d.Site.Region}}
+		if err := protocol.ValidateHello(h); err != nil {
+			t.Fatalf("device %s hello: %v", d.ID, err)
+		}
+		for _, s := range []protocol.Status{
+			{State: stateOnline, Firmware: d.Firmware},
+			{State: stateOffline, Reason: reasonPower},
+		} {
+			if err := protocol.ValidateStatus(s); err != nil {
+				t.Fatalf("device %s status %+v: %v", d.ID, s, err)
+			}
+		}
+	}
+}

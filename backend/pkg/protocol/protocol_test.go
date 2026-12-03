@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -161,5 +162,41 @@ func TestDeviceTypeListIsCopy(t *testing.T) {
 	}
 	if got := DeviceTypeList(); got[0] == "toaster" {
 		t.Fatal("DeviceTypeList returned shared backing storage")
+	}
+}
+
+func TestValidateHelloAndStatusRejectOverlongStrings(t *testing.T) {
+	good := Hello{Type: "gps-tracker", Model: "NX-GT1", Firmware: "1.0.0",
+		Location: Location{Site: "S", City: "C", Region: "R"}}
+	long := func(n int) string { return strings.Repeat("x", n) }
+	helloCases := map[string]func(*Hello){
+		"model":    func(h *Hello) { h.Model = long(MaxIdentLen + 1) },
+		"firmware": func(h *Hello) { h.Firmware = long(MaxIdentLen + 1) },
+		"city":     func(h *Hello) { h.Location.City = long(MaxIdentLen + 1) },
+		"region":   func(h *Hello) { h.Location.Region = long(MaxIdentLen + 1) },
+		"site":     func(h *Hello) { h.Location.Site = long(MaxNameLen + 1) },
+	}
+	for name, mutate := range helloCases {
+		h := good
+		mutate(&h)
+		if ValidateHello(h) == nil {
+			t.Errorf("hello with overlong %s accepted", name)
+		}
+	}
+	atCap := good
+	atCap.Model, atCap.Location.Site = long(MaxIdentLen), long(MaxNameLen)
+	if err := ValidateHello(atCap); err != nil {
+		t.Errorf("hello at cap rejected: %v", err)
+	}
+	for name, s := range map[string]Status{
+		"reason":   {State: "offline", Reason: long(MaxIdentLen + 1)},
+		"firmware": {State: "online", Firmware: long(MaxIdentLen + 1)},
+	} {
+		if ValidateStatus(s) == nil {
+			t.Errorf("status with overlong %s accepted", name)
+		}
+	}
+	if err := ValidateStatus(Status{State: "offline", Reason: long(MaxIdentLen)}); err != nil {
+		t.Errorf("status at cap rejected: %v", err)
 	}
 }

@@ -213,6 +213,33 @@ func ValidateTelemetry(t Telemetry, now time.Time) ([]Reading, error) {
 	return readings, nil
 }
 
+// Length caps (in bytes) for device-supplied strings, which are untrusted.
+const (
+	// MaxIdentLen caps identifier-like fields: model, firmware, city, region, status reason.
+	MaxIdentLen = 64
+	// MaxNameLen caps human-readable names such as the site.
+	MaxNameLen = 128
+)
+
+func tooLong(field, v string, limit int) error {
+	if len(v) > limit {
+		return fmt.Errorf("%s longer than %d bytes", field, limit)
+	}
+	return nil
+}
+
+func checkLengths(fields []struct {
+	name, value string
+	limit       int
+}) error {
+	for _, f := range fields {
+		if err := tooLong(f.name, f.value, f.limit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ValidateHello checks a registration payload's type, identity fields, and location.
 func ValidateHello(h Hello) error {
 	_, known := deviceTypes[h.Type]
@@ -221,16 +248,30 @@ func ValidateHello(h Hello) error {
 		return fmt.Errorf("unknown device type %q", h.Type)
 	case h.Model == "" || h.Firmware == "":
 		return errors.New("model and fw are required")
+	}
+	if err := checkLengths([]struct {
+		name, value string
+		limit       int
+	}{
+		{"model", h.Model, MaxIdentLen}, {"fw", h.Firmware, MaxIdentLen},
+		{"site", h.Location.Site, MaxNameLen}, {"city", h.Location.City, MaxIdentLen}, {"region", h.Location.Region, MaxIdentLen},
+	}); err != nil {
+		return err
+	}
+	switch {
 	case !(h.Location.Lat >= -90 && h.Location.Lat <= 90) || !(h.Location.Lng >= -180 && h.Location.Lng <= 180):
 		return errors.New("location out of range")
 	}
 	return nil
 }
 
-// ValidateStatus checks that a status payload carries a known state.
+// ValidateStatus checks that a status payload carries a known state and bounded strings.
 func ValidateStatus(s Status) error {
 	if s.State != "online" && s.State != "offline" {
 		return fmt.Errorf("unknown state %q", s.State)
 	}
-	return nil
+	return checkLengths([]struct {
+		name, value string
+		limit       int
+	}{{"reason", s.Reason, MaxIdentLen}, {"fw", s.Firmware, MaxIdentLen}})
 }
