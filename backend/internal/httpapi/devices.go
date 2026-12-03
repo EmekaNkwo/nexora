@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/EmekaNkwo/nexora/backend/internal/device"
+	"github.com/EmekaNkwo/nexora/backend/internal/store"
 	"github.com/EmekaNkwo/nexora/backend/pkg/protocol"
 )
 
@@ -21,11 +22,11 @@ const (
 )
 
 type listQuery struct {
-	status, typ, region, q string
-	sortField              string
-	desc                   bool
-	limit                  int
-	cursor                 *cursor
+	status, typ, region, origin, q string
+	sortField                      string
+	desc                           bool
+	limit                          int
+	cursor                         *cursor
 }
 
 // cursor is the decoded form of the opaque pagination token: the sort it was issued under,
@@ -60,6 +61,12 @@ func parseListQuery(r *http.Request) (listQuery, string, string) {
 	lq := listQuery{
 		status: qs.Get("status"), typ: qs.Get("type"), region: qs.Get("region"), q: strings.ToLower(qs.Get("q")),
 		sortField: "id", limit: defaultLimit,
+	}
+	if o := qs.Get("origin"); o != "" {
+		if o != store.OriginSelf && o != store.OriginAPI {
+			return lq, "origin", "must be one of self, api"
+		}
+		lq.origin = o
 	}
 	sortParam := "id"
 	if s := qs.Get("sort"); s != "" {
@@ -97,6 +104,9 @@ func parseListQuery(r *http.Request) (listQuery, string, string) {
 
 func (lq listQuery) matches(v device.View) bool {
 	if lq.status != "" && v.Status != lq.status {
+		return false
+	}
+	if lq.origin != "" && v.Origin != lq.origin {
 		return false
 	}
 	if lq.typ != "" && v.Type != lq.typ {

@@ -105,7 +105,7 @@ func cors(allowed []string, next http.Handler) http.Handler {
 		}
 		if r.Method == http.MethodOptions {
 			if allow {
-				w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 				w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 				w.Header().Set("Access-Control-Max-Age", "600")
 			}

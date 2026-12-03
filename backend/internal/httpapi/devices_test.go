@@ -22,6 +22,10 @@ import (
 
 type fakeDevices struct{ views []device.View }
 
+func (fakeDevices) Register(context.Context, device.Registration) (device.View, error) {
+	return device.View{}, errors.New("fakeDevices: Register not supported")
+}
+
 func (f fakeDevices) List() []device.View {
 	return append([]device.View(nil), f.views...)
 }
