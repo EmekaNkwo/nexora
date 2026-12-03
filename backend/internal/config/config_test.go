@@ -43,6 +43,18 @@ func TestLoad(t *testing.T) {
 					t.Errorf("AllowedOrigins = %v", c.AllowedOrigins)
 				}
 			}},
+		{name: "origins normalised", extra: map[string]string{"NEXORA_ALLOWED_ORIGINS": "HTTP://LocalHost:3000"},
+			check: func(t *testing.T, c Config) {
+				if strings.Join(c.AllowedOrigins, "|") != "http://localhost:3000" {
+					t.Errorf("AllowedOrigins = %v", c.AllowedOrigins)
+				}
+			}},
+		{name: "origins wildcard", extra: map[string]string{"NEXORA_ALLOWED_ORIGINS": "*"}, wantErr: "NEXORA_ALLOWED_ORIGINS"},
+		{name: "origins glob", extra: map[string]string{"NEXORA_ALLOWED_ORIGINS": "https://*.example.com"}, wantErr: "NEXORA_ALLOWED_ORIGINS"},
+		{name: "origins with path", extra: map[string]string{"NEXORA_ALLOWED_ORIGINS": "http://a.test/app"}, wantErr: "NEXORA_ALLOWED_ORIGINS"},
+		{name: "origins only separators", extra: map[string]string{"NEXORA_ALLOWED_ORIGINS": ", ,"}, wantErr: "NEXORA_ALLOWED_ORIGINS"},
+		{name: "mqtt url without host", extra: map[string]string{"MQTT_URL": "mqtt://"}, wantErr: "MQTT_URL must include a host"},
+		{name: "mqtt url port only", extra: map[string]string{"MQTT_URL": "mqtt://:1883"}, wantErr: "MQTT_URL must include a host"},
 		{name: "missing database url", drop: "DATABASE_URL", wantErr: "DATABASE_URL is required"},
 		{name: "missing mqtt url", drop: "MQTT_URL", wantErr: "MQTT_URL is required"},
 		{name: "bad mqtt scheme", extra: map[string]string{"MQTT_URL": "http://x"}, wantErr: "MQTT_URL must use mqtt:// or mqtts://"},
@@ -71,5 +83,31 @@ func TestLoad(t *testing.T) {
 			}
 			tt.check(t, c)
 		})
+	}
+}
+
+func TestLoadJoinsEveryProblem(t *testing.T) {
+	_, err := Load(env(map[string]string{
+		"MQTT_URL": "mqtt://", "NEXORA_ALLOWED_ORIGINS": "*", "LOG_LEVEL": "loud", "REPORT_INTERVAL": "0s",
+	}))
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	for _, want := range []string{"DATABASE_URL", "MQTT_URL must include a host", "NEXORA_ALLOWED_ORIGINS", "LOG_LEVEL", "REPORT_INTERVAL"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q missing %q", err, want)
+		}
+	}
+}
+
+func TestParseOrigins(t *testing.T) {
+	got, err := ParseOrigins("X_ORIGINS", " HTTP://A.example , https://b.example:81,")
+	if err != nil || strings.Join(got, "|") != "http://a.example|https://b.example:81" {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	for _, bad := range []string{"", ",", "*", "http://*.a.example", "ftp://a.example", "http://a.example/", "http://a.example?x", "http://a.example#x", "http://u@a.example", "a.example"} {
+		if _, err := ParseOrigins("X_ORIGINS", bad); err == nil || !strings.Contains(err.Error(), "X_ORIGINS") {
+			t.Errorf("ParseOrigins(%q) err = %v, want error naming X_ORIGINS", bad, err)
+		}
 	}
 }

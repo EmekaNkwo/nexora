@@ -9,14 +9,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/EmekaNkwo/nexora/backend/internal/config"
 	"github.com/EmekaNkwo/nexora/backend/internal/emulator"
 )
 
@@ -44,7 +43,7 @@ func parseOptions(args []string) (options, error) {
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
-	parsed, err := parseOrigins(*origins)
+	parsed, err := config.ParseOrigins("--allowed-origins", *origins)
 	if err != nil {
 		return o, err
 	}
@@ -60,29 +59,6 @@ func parseOptions(args []string) (options, error) {
 		return o, fmt.Errorf("--connect-rate must be 1-1000000, got %d", o.connectRate)
 	}
 	return o, nil
-}
-
-// parseOrigins splits a comma-separated list of full origins
-// (scheme://host[:port]) and returns them normalised to lowercase. At least
-// one origin is required.
-func parseOrigins(raw string) ([]string, error) {
-	var out []string
-	for _, part := range strings.Split(raw, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		u, err := url.Parse(part)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
-			u.Path != "" || u.User != nil || strings.ContainsAny(part, "?#") {
-			return nil, fmt.Errorf("--allowed-origins: %q is not a full origin like http://localhost:3000", part)
-		}
-		out = append(out, strings.ToLower(u.Scheme)+"://"+strings.ToLower(u.Host))
-	}
-	if len(out) == 0 {
-		return nil, errors.New("--allowed-origins must list at least one origin")
-	}
-	return out, nil
 }
 
 func main() {

@@ -41,11 +41,13 @@ func Load(getenv func(string) string) (Config, error) {
 		errs = append(errs, errors.New("MQTT_URL is required"))
 	} else if u, err := url.Parse(cfg.MQTTURL); err != nil || (u.Scheme != "mqtt" && u.Scheme != "mqtts") {
 		errs = append(errs, errors.New("MQTT_URL must use mqtt:// or mqtts://"))
+	} else if u.Hostname() == "" {
+		errs = append(errs, errors.New("MQTT_URL must include a host"))
 	}
-	for _, o := range strings.Split(get("NEXORA_ALLOWED_ORIGINS", "http://localhost:3000"), ",") {
-		if o = strings.TrimSpace(o); o != "" {
-			cfg.AllowedOrigins = append(cfg.AllowedOrigins, o)
-		}
+	if origins, err := ParseOrigins("NEXORA_ALLOWED_ORIGINS", get("NEXORA_ALLOWED_ORIGINS", "http://localhost:3000")); err != nil {
+		errs = append(errs, err)
+	} else {
+		cfg.AllowedOrigins = origins
 	}
 	if err := cfg.LogLevel.UnmarshalText([]byte(get("LOG_LEVEL", "info"))); err != nil {
 		errs = append(errs, fmt.Errorf("LOG_LEVEL: %w", err))
@@ -59,4 +61,27 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, errors.Join(errs...)
 	}
 	return cfg, nil
+}
+
+// ParseOrigins splits a comma-separated list of full origins (scheme://host[:port]) and returns
+// them lowercased. Wildcards, globs, paths, queries, fragments and credentials are rejected, and at
+// least one origin is required. name (an env var or flag) prefixes every error.
+func ParseOrigins(name, raw string) ([]string, error) {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		u, err := url.Parse(part)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+			u.Path != "" || u.User != nil || strings.ContainsAny(part, "*?#") {
+			return nil, fmt.Errorf("%s: %q is not a full origin like http://localhost:3000", name, part)
+		}
+		out = append(out, strings.ToLower(u.Scheme)+"://"+strings.ToLower(u.Host))
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%s must list at least one origin", name)
+	}
+	return out, nil
 }
