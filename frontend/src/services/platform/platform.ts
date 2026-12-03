@@ -395,7 +395,13 @@ export function isPlatformRunning(): boolean {
 /* services directly.                                                 */
 /* ------------------------------------------------------------------ */
 
+/*
+ * In backend mode the fleet belongs to the server. The in-browser engine
+ * controls below are inert there, so nothing can replace the live fleet with a
+ * fabricated one or run a second simulator beside the real stream.
+ */
 export function startSimulation(): void {
+  if (isBackendMode()) return;
   simulationEngine.start();
   useSimulationStore.getState().setStats(simulationEngine.stats);
 }
@@ -406,6 +412,7 @@ export function stopSimulation(): void {
 }
 
 export function resetSimulation(): void {
+  if (isBackendMode()) return;
   const services = getPlatform();
   services.alertEngine.reset();
   services.ruleEngine.resetRuntime();

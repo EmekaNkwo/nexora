@@ -62,7 +62,9 @@ func parseOptions(args []string) (options, error) {
 	return o, nil
 }
 
-// parseOrigins splits a comma-separated list of full origins (scheme://host[:port]).
+// parseOrigins splits a comma-separated list of full origins
+// (scheme://host[:port]) and returns them normalised to lowercase. At least
+// one origin is required.
 func parseOrigins(raw string) ([]string, error) {
 	var out []string
 	for _, part := range strings.Split(raw, ",") {
@@ -72,10 +74,13 @@ func parseOrigins(raw string) ([]string, error) {
 		}
 		u, err := url.Parse(part)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
-			u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+			u.Path != "" || u.User != nil || strings.ContainsAny(part, "?#") {
 			return nil, fmt.Errorf("--allowed-origins: %q is not a full origin like http://localhost:3000", part)
 		}
-		out = append(out, part)
+		out = append(out, strings.ToLower(u.Scheme)+"://"+strings.ToLower(u.Host))
+	}
+	if len(out) == 0 {
+		return nil, errors.New("--allowed-origins must list at least one origin")
 	}
 	return out, nil
 }

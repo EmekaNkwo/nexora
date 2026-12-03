@@ -19,6 +19,15 @@ export type InjectionPlan =
 export interface InjectionFeedback {
   readonly status: "success" | "error";
   readonly message: string;
+  /** Device the fault was applied to, when the call targeted one. */
+  readonly targetDeviceId?: string;
+}
+
+export interface PlanOptions {
+  /** Returns an integer in [0, n). Defaults to Math.random; inject for tests. */
+  readonly pick?: (n: number) => number;
+  /** Devices already faulted this session; avoided while alternatives exist. */
+  readonly avoid?: ReadonlySet<string>;
 }
 
 export interface EmulatorClient {
@@ -44,15 +53,38 @@ const defaultClient: EmulatorClient = {
   outage: (seconds) => emulatorControl.outage(seconds),
 };
 
-function firstOnline(
+function randomIndex(n: number): number {
+  return Math.floor(Math.random() * n);
+}
+
+function chooseOnline(
   devices: readonly InjectionCandidate[],
+  options: PlanOptions,
   metric?: MetricKey,
 ): InjectionCandidate | undefined {
-  return devices.find(
+  const eligible = devices.filter(
     (d) =>
       d.status === "online" &&
       (metric === undefined || typeof d.telemetry.values[metric] === "number"),
   );
+  const fresh = eligible.filter((d) => !options.avoid?.has(d.id));
+  const pool = fresh.length > 0 ? fresh : eligible;
+  if (pool.length === 0) return undefined;
+  const index = (options.pick ?? randomIndex)(pool.length);
+  return pool[Math.min(Math.max(index, 0), pool.length - 1)];
+}
+
+/** Panel copy for a failure in backend mode; falls back to the simulator text. */
+export function backendDescription(kind: FailureKind, fallback: string): string {
+  switch (kind) {
+    case "network-outage":
+      return `Drops every emulated device's connection for ${OUTAGE_SECONDS} s`;
+    case "firmware-failure":
+    case "battery-failure":
+      return "Starts the emulator's escalating sensor fault on a device";
+    default:
+      return fallback;
+  }
 }
 
 /** Whether the control API can reproduce this failure at all. */
@@ -63,6 +95,7 @@ export function isInjectionSupported(kind: FailureKind): boolean {
 export function planInjection(
   kind: FailureKind,
   devices: readonly InjectionCandidate[],
+  options: PlanOptions = {},
 ): InjectionPlan {
   switch (kind) {
     case "device-offline":
@@ -70,19 +103,19 @@ export function planInjection(
     case "network-outage":
       return { call: "outage", seconds: OUTAGE_SECONDS };
     case "temperature-spike": {
-      const target = firstOnline(devices, "temperature");
+      const target = chooseOnline(devices, options, "temperature");
       return target
         ? { call: "spike", deviceId: target.id }
         : { unsupported: "No online device reports a temperature metric" };
     }
     case "battery-failure": {
-      const target = firstOnline(devices, "battery");
+      const target = chooseOnline(devices, options, "battery");
       return target
         ? { call: "setFault", deviceId: target.id }
         : { unsupported: "No online device reports a battery metric" };
     }
     case "firmware-failure": {
-      const target = firstOnline(devices);
+      const target = chooseOnline(devices, options);
       return target
         ? { call: "setFault", deviceId: target.id }
         : { unsupported: "No online device available" };
@@ -139,13 +172,15 @@ export async function runInjection(
   kind: FailureKind,
   devices: readonly InjectionCandidate[],
   client: EmulatorClient = defaultClient,
+  options: PlanOptions = {},
 ): Promise<InjectionFeedback> {
-  const plan = planInjection(kind, devices);
+  const plan = planInjection(kind, devices, options);
   if ("unsupported" in plan)
     return describeInjectionResult(kind, plan, undefined);
   try {
     await execute(plan, client);
-    return describeInjectionResult(kind, plan, undefined);
+    const feedback = describeInjectionResult(kind, plan, undefined);
+    return "deviceId" in plan ? { ...feedback, targetDeviceId: plan.deviceId } : feedback;
   } catch (error) {
     return describeInjectionResult(
       kind,

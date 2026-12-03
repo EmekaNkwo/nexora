@@ -48,6 +48,19 @@ and a health score broken down by factor; the rule builder's execution log; edit
 threshold and reloading to find it still there; CSV export on Devices, Alerts and Telemetry;
 `⌘⇧D` for tick cost, FPS, buffer memory and dropped frames.
 
+### Running against the Go backend
+
+```bash
+docker compose up --build          # TimescaleDB, Mosquitto, backend (:8080), emulator (:8090)
+
+# frontend/.env.local
+NEXT_PUBLIC_NEXORA_BACKEND=http://localhost:8080    # unset = in-browser simulator
+NEXT_PUBLIC_NEXORA_EMULATOR=http://localhost:8090   # enables failure injection in the ⌘⇧S panel
+```
+
+In backend mode the simulator panel only offers failure injection (via the emulator); the
+in-browser engine controls and walkthrough are hidden.
+
 ---
 
 ## Architecture

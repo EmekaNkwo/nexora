@@ -26,6 +26,15 @@ func TestParseOptions(t *testing.T) {
 		{"origins list", []string{"--allowed-origins", "http://a.example, http://b.example:81,"}, false, func(o options) bool {
 			return len(o.allowedOrigins) == 2 && o.allowedOrigins[0] == "http://a.example" && o.allowedOrigins[1] == "http://b.example:81"
 		}},
+		{"origins empty", []string{"--allowed-origins", ""}, true, nil},
+		{"origins only commas", []string{"--allowed-origins", ", ,"}, true, nil},
+		{"origins normalised", []string{"--allowed-origins", "HTTP://LocalHost:3000"}, false, func(o options) bool {
+			return len(o.allowedOrigins) == 1 && o.allowedOrigins[0] == "http://localhost:3000"
+		}},
+		{"origins trailing slash", []string{"--allowed-origins", "http://a.example/"}, true, nil},
+		{"origins force query", []string{"--allowed-origins", "http://a.example?"}, true, nil},
+		{"origins fragment", []string{"--allowed-origins", "http://a.example#"}, true, nil},
+		{"origins userinfo", []string{"--allowed-origins", "http://u:p@a.example"}, true, nil},
 		{"origins wildcard", []string{"--allowed-origins", "*"}, true, nil},
 		{"origins not an origin", []string{"--allowed-origins", "http://a.example/path"}, true, nil},
 		{"zero devices", []string{"--devices", "0"}, true, nil},

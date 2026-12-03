@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import {
@@ -126,6 +126,8 @@ export interface EmulatorInjectionState {
 export interface EmulatorInjection {
   readonly state: EmulatorInjectionState;
   readonly inject: (kind: FailureKind) => Promise<void>;
+  /** Clears feedback, e.g. when the panel reopens. */
+  readonly reset: () => void;
 }
 
 const IDLE_INJECTION: EmulatorInjectionState = { status: "idle", message: "", pendingKind: null };
@@ -133,13 +135,28 @@ const IDLE_INJECTION: EmulatorInjectionState = { status: "idle", message: "", pe
 /** Backend-mode failure injection through the emulator control API. */
 export function useEmulatorInjection(): EmulatorInjection {
   const [state, setState] = useState<EmulatorInjectionState>(IDLE_INJECTION);
+  // Only the latest request may write feedback; the id also invalidates
+  // in-flight requests when feedback is reset.
+  const latestRequest = useRef(0);
+  const targeted = useRef<ReadonlySet<string>>(new Set());
 
   const inject = useCallback(async (kind: FailureKind): Promise<void> => {
+    latestRequest.current += 1;
+    const requestId = latestRequest.current;
     setState({ status: "pending", message: "Sending to the emulator…", pendingKind: kind });
     const devices = Array.from(useDeviceStore.getState().devices.values());
-    const result = await runInjection(kind, devices);
+    const result = await runInjection(kind, devices, undefined, { avoid: targeted.current });
+    if (result.targetDeviceId !== undefined && kind !== "temperature-spike") {
+      targeted.current = new Set([...targeted.current, result.targetDeviceId]);
+    }
+    if (requestId !== latestRequest.current) return;
     setState({ status: result.status, message: result.message, pendingKind: null });
   }, []);
 
-  return { state, inject };
+  const reset = useCallback((): void => {
+    latestRequest.current += 1;
+    setState(IDLE_INJECTION);
+  }, []);
+
+  return { state, inject, reset };
 }

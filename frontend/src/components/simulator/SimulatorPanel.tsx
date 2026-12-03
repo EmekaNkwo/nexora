@@ -1,5 +1,7 @@
 "use client";
 
+import { useEffect } from "react";
+
 import { Play, RotateCcw, Square, Wand2, Zap } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -21,7 +23,7 @@ import {
   useSimulatorControls,
   useSimulatorState,
 } from "@/hooks/useSimulator";
-import { isInjectionSupported } from "@/services/simulator/injectionPlan";
+import { backendDescription, isInjectionSupported } from "@/services/simulator/injectionPlan";
 import { emulatorUrl, isBackendMode } from "@/services/websocket/transport";
 import { useUiStore } from "@/stores/uiStore";
 import { cn } from "@/lib/utils";
@@ -84,6 +86,12 @@ export function SimulatorPanel() {
   const emulator = useEmulatorInjection();
   const backend = isBackendMode();
   const emulatorConfigured = emulatorUrl !== undefined;
+  const resetFeedback = emulator.reset;
+
+  // No stale result when the panel is reopened.
+  useEffect(() => {
+    if (open) resetFeedback();
+  }, [open, resetFeedback]);
 
   return (
     <Sheet open={open} onOpenChange={setOpen}>
@@ -240,7 +248,7 @@ export function SimulatorPanel() {
                 const unsupported = backend && !isInjectionSupported(descriptor.kind);
                 const disabled =
                   backend &&
-                  (!emulatorConfigured || unsupported || emulator.state.pendingKind === descriptor.kind);
+                  (!emulatorConfigured || unsupported || emulator.state.status === "pending");
                 return (
                   <Button
                     key={descriptor.kind}
@@ -256,7 +264,11 @@ export function SimulatorPanel() {
                     <span className="min-w-0 flex-1">
                       <span className="block text-xs font-medium">{descriptor.label}</span>
                       <span className="block whitespace-normal text-[0.7rem] text-muted-foreground">
-                        {unsupported ? "Not available with the backend yet" : descriptor.description}
+                        {unsupported
+                          ? "Not available with the backend yet"
+                          : backend
+                            ? backendDescription(descriptor.kind, descriptor.description)
+                            : descriptor.description}
                       </span>
                     </span>
                   </Button>
@@ -266,7 +278,10 @@ export function SimulatorPanel() {
             {backend ? (
               <div aria-live="polite">
                 {emulator.state.status === "idle" ? null : (
-                  <Alert variant={emulator.state.status === "error" ? "destructive" : "default"}>
+                  <Alert
+                      role="status"
+                      variant={emulator.state.status === "error" ? "destructive" : "default"}
+                    >
                     <AlertDescription>{emulator.state.message}</AlertDescription>
                   </Alert>
                 )}
