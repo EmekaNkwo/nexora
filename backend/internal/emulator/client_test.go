@@ -121,6 +121,12 @@ func TestRunDeviceAgainstBroker(t *testing.T) {
 	if m := expect(t, late, 5*time.Second, "retained online", isStatus(dev.ID, "online", "")); !m.retain {
 		t.Fatal("online status was not retained")
 	}
+	// Likewise the hello is a birth message: a subscriber that starts after
+	// the device connected must still learn about it.
+	lateHello := observe(t, broker)
+	if m := expect(t, lateHello, 5*time.Second, "retained hello", isKind(dev.ID, protocol.KindHello)); !m.retain {
+		t.Fatal("hello was not retained")
+	}
 
 	var seqs []uint64
 	for len(seqs) < 3 {

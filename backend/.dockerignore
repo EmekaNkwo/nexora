@@ -8,6 +8,5 @@ Makefile
 *.test
 coverage*
 cover*.html
-.env
-.env.*
+.env*
 *.env

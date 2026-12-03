@@ -253,8 +253,10 @@ func (r *runner) nextInterval() time.Duration {
 	return time.Duration(float64(r.interval) * factor)
 }
 
+// announce publishes the retained hello (a birth message, so a subscriber that
+// starts or restarts later still learns every device) and the online status.
 func (r *runner) announce(ctx context.Context, l *link) error {
-	if err := publishJSON(ctx, l.client, protocol.Topic(r.dev.ID, protocol.KindHello), qosAtLeastOnce, false, r.hello); err != nil {
+	if err := publishJSON(ctx, l.client, protocol.Topic(r.dev.ID, protocol.KindHello), qosAtLeastOnce, true, r.hello); err != nil {
 		return fmt.Errorf("publish hello: %w", err)
 	}
 	status := protocol.Status{State: stateOnline, Firmware: r.dev.Firmware, TS: time.Now().UnixMilli()}
