@@ -37,8 +37,8 @@ func (m *Ingest) Drop(reason protocol.DropReason) { m.dropped.WithLabelValues(st
 // Frame counts an accepted telemetry frame.
 func (m *Ingest) Frame() { m.frames.Inc() }
 
-// RegisterBatcher exposes batcher queue depth, rows written and write failures, read from
-// stats at scrape time. Written and failures only ever increase, so they are counters.
+// RegisterBatcher exposes batcher queue depth, rows written/dropped/lost and write failures, read from
+// stats at scrape time. Written, dropped, lost and failures only ever increase, so they are counters.
 func RegisterBatcher(reg prometheus.Registerer, stats func() telemetry.BatcherStats) {
 	reg.MustRegister(
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
@@ -49,6 +49,14 @@ func RegisterBatcher(reg prometheus.Registerer, stats func() telemetry.BatcherSt
 			Name: "nexora_batcher_rows_written_total",
 			Help: "Telemetry rows written to the database.",
 		}, func() float64 { return float64(stats().Written) }),
+		prometheus.NewCounterFunc(prometheus.CounterOpts{
+			Name: "nexora_batcher_rows_dropped_total",
+			Help: "Telemetry rows rejected because the queue was full.",
+		}, func() float64 { return float64(stats().Dropped) }),
+		prometheus.NewCounterFunc(prometheus.CounterOpts{
+			Name: "nexora_batcher_rows_lost_total",
+			Help: "Telemetry rows abandoned because they could not be written before shutdown.",
+		}, func() float64 { return float64(stats().Lost) }),
 		prometheus.NewCounterFunc(prometheus.CounterOpts{
 			Name: "nexora_batcher_write_failures_total",
 			Help: "Failed telemetry batch writes.",

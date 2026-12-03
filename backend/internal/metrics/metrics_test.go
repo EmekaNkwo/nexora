@@ -39,7 +39,7 @@ nexora_ingest_frames_total 2
 
 func TestRegisterBatcher(t *testing.T) {
 	reg := prometheus.NewRegistry()
-	stats := telemetry.BatcherStats{QueueDepth: 7, Written: 100, Failures: 3}
+	stats := telemetry.BatcherStats{QueueDepth: 7, Written: 100, Failures: 3, Dropped: 5, Lost: 2}
 	metrics.RegisterBatcher(reg, func() telemetry.BatcherStats { return stats })
 	want := `
 # HELP nexora_batcher_queue_depth Telemetry rows waiting to be written.
@@ -48,6 +48,12 @@ nexora_batcher_queue_depth 7
 # HELP nexora_batcher_rows_written_total Telemetry rows written to the database.
 # TYPE nexora_batcher_rows_written_total counter
 nexora_batcher_rows_written_total 100
+# HELP nexora_batcher_rows_dropped_total Telemetry rows rejected because the queue was full.
+# TYPE nexora_batcher_rows_dropped_total counter
+nexora_batcher_rows_dropped_total 5
+# HELP nexora_batcher_rows_lost_total Telemetry rows abandoned because they could not be written before shutdown.
+# TYPE nexora_batcher_rows_lost_total counter
+nexora_batcher_rows_lost_total 2
 # HELP nexora_batcher_write_failures_total Failed telemetry batch writes.
 # TYPE nexora_batcher_write_failures_total counter
 nexora_batcher_write_failures_total 3
