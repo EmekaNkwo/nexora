@@ -67,6 +67,11 @@ The backend only accepts `http://localhost:3000` as an origin by default (REST C
 WebSocket), so open the app at `localhost`, not `127.0.0.1`. Override with
 `NEXORA_ALLOWED_ORIGINS` on the backend and `--allowed-origins` on the emulator.
 
+**Backend settings.** `REPORT_INTERVAL` (default `2s`) is how often devices are expected to
+report; the sweeper marks a device offline after 3x that interval without telemetry, so the
+emulator's `--interval` must match it (a longer emulator interval makes devices flap offline).
+`LOG_LEVEL` (default `info`) accepts `debug`, `info`, `warn` or `error`.
+
 **Emulator control endpoints** (`:8090`; JSON bodies, `Content-Type: application/json`; browser
 callers must come from an allowed origin). The failure-injection panel uses these:
 
