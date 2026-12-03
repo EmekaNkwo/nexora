@@ -30,4 +30,20 @@ describe("platform simulation controls in backend mode", () => {
     expect(start).not.toHaveBeenCalled();
     expect(useDeviceStore.getState().devices).toBe(before);
   });
+
+  it("setSimulationScale leaves the server fleet and device count untouched", async () => {
+    const { simulationEngine } = await import("@/services/simulator/simulationEngine");
+    const { useDeviceStore } = await import("@/stores/deviceStore");
+    const { useSimulationStore } = await import("@/stores/simulationStore");
+    const platform = await import("@/services/platform/platform");
+    const setScale = vi.spyOn(simulationEngine, "setScale");
+    const devicesBefore = useDeviceStore.getState().devices;
+    const countBefore = useSimulationStore.getState().config.deviceCount;
+
+    platform.setSimulationScale(countBefore + 25);
+
+    expect(setScale).not.toHaveBeenCalled();
+    expect(useDeviceStore.getState().devices).toBe(devicesBefore);
+    expect(useSimulationStore.getState().config.deviceCount).toBe(countBefore);
+  });
 });

@@ -438,6 +438,7 @@ export function setSimulationFeatures(features: Partial<SimulationFeatures>): vo
 }
 
 export function setSimulationScale(deviceCount: number): void {
+  if (isBackendMode()) return;
   useSimulationStore.getState().setDeviceCount(deviceCount);
   useDeviceStore.getState().setFleet(simulationEngine.setScale(deviceCount));
 }
