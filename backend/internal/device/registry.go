@@ -129,6 +129,7 @@ func (r *Registry) Hello(_ context.Context, id string, h protocol.Hello) error {
 	rec := store.Device{ID: id, Name: name, Type: h.Type, Model: h.Model, Firmware: h.Firmware, Location: loc, Status: v.Status}
 	r.mu.Unlock()
 
+	//nolint:contextcheck // deliberate: persistence runs detached with its own timeout so it outlives the caller
 	r.persist("upsert device", id, func(ctx context.Context) error { return r.w.Upsert(ctx, rec) })
 	r.emit([]event{ev})
 	return nil
@@ -162,6 +163,7 @@ func (r *Registry) Status(_ context.Context, id string, s protocol.Status) {
 	lastSeen := v.LastSeen
 	to := v.Status
 	r.mu.Unlock()
+	//nolint:contextcheck // deliberate: finish persists detached with its own timeout so the write outlives the caller
 	r.finish(id, to, lastSeen, evs)
 }
 

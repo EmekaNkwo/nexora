@@ -17,6 +17,7 @@ func RunSweeper(ctx context.Context, r *Registry, interval, reportInterval time.
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			//nolint:contextcheck // deliberate: MarkStale persists detached with its own timeout so writes outlive the sweeper ctx
 			r.MarkStale(now().Add(-gapMultiplier * reportInterval))
 		}
 	}

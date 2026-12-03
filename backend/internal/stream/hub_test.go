@@ -67,7 +67,7 @@ func (r *rig) dial(t *testing.T, opts *websocket.DialOptions) *websocket.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	c, _, err := websocket.Dial(ctx, r.url, opts)
+	c, _, err := websocket.Dial(ctx, r.url, opts) //nolint:bodyclose // the websocket library owns and closes the handshake response body
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -269,7 +269,7 @@ func TestDisallowedOriginGets403(t *testing.T) {
 	r := newRig(t, testCfg(), &fakeFrames{})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_, resp, err := websocket.Dial(ctx, r.url, &websocket.DialOptions{
+	_, resp, err := websocket.Dial(ctx, r.url, &websocket.DialOptions{ //nolint:bodyclose // the websocket library owns and closes the handshake response body
 		HTTPHeader: http.Header{"Origin": []string{"http://evil.test"}},
 	})
 	if err == nil {
@@ -341,7 +341,7 @@ func TestEnvelopePublishedDuringSnapshotFollowsSnapshot(t *testing.T) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		c, _, err := websocket.Dial(ctx, url, nil)
+		c, _, err := websocket.Dial(ctx, url, nil) //nolint:bodyclose // the websocket library owns and closes the handshake response body
 		if err != nil {
 			t.Error(err)
 			close(dialed)

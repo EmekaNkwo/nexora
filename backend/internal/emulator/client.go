@@ -101,7 +101,7 @@ func RunDevice(ctx context.Context, d *Device, cfg ClientConfig, faults *Faults)
 	r := &runner{dev: d, addr: addr, interval: cfg.Interval, faults: faults, hello: hello, backoff: backoffInitial}
 	for ctx.Err() == nil {
 		if wait := time.Until(faults.OutageUntil()); wait > 0 {
-			sleep(ctx, wait+time.Duration(rand.Int64N(int64(reconnectSpread))))
+			sleep(ctx, wait+time.Duration(rand.Int64N(int64(reconnectSpread)))) //nolint:gosec // G404: reconnect jitter, not security-sensitive
 			continue
 		}
 		conn, err := r.connect(ctx)
@@ -149,7 +149,7 @@ type runner struct {
 // lossDelay returns the jittered (+/-20%) wait before redialing, capped at
 // backoffMax, and advances the backoff for the next consecutive loss.
 func (r *runner) lossDelay() time.Duration {
-	jitter := 0.8 + 0.4*rand.Float64()
+	jitter := 0.8 + 0.4*rand.Float64() //nolint:gosec // G404: backoff jitter, not security-sensitive
 	delay := min(time.Duration(float64(r.backoff)*jitter), backoffMax)
 	r.backoff = min(r.backoff*2, backoffMax)
 	return delay

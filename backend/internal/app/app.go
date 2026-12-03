@@ -139,7 +139,7 @@ type running struct {
 
 // Run starts every component and blocks until ctx is cancelled or a component fails, then shuts
 // down in order within 15 s. It returns nil after a clean, requested shutdown.
-func (a *App) Run(ctx context.Context) error {
+func (a *App) Run(ctx context.Context) error { //nolint:contextcheck // deliberate: component contexts are detached from ctx so shutdown can stop them in dependency order
 	// Components get their own contexts so shutdown can stop them in dependency order.
 	hubCtx, cancelHub := context.WithCancel(context.Background())
 	sweeperCtx, cancelSweeper := context.WithCancel(context.Background())

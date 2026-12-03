@@ -108,7 +108,7 @@ func activityLevel(s Site, ms float64) float64 {
 	hours := localHours(s, ms)
 	dayOfWeek := int(math.Floor(ms/msPerDay+4)) % 7
 	weekend := dayOfWeek == 0 || dayOfWeek == 6
-	bump := math.Exp(-math.Pow(hours-13, 2) / (2 * 5 * 5))
+	bump := math.Exp(-((hours - 13) * (hours - 13)) / (2 * 5 * 5))
 	if weekend {
 		return 0.22 + bump*0.3
 	}

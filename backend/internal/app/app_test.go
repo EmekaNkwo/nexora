@@ -22,7 +22,7 @@ import (
 func TestNewAppRejectsUnreachableDatabase(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cfg := config.Config{DatabaseURL: "postgres://u:p@127.0.0.1:1/none?connect_timeout=1", HTTPAddr: "127.0.0.1:0"}
+	cfg := config.Config{DatabaseURL: "postgres://u:p@127.0.0.1:1/none?connect_timeout=1", HTTPAddr: "127.0.0.1:0"} //nolint:gosec // G101: fake DSN for an unreachable database
 	if _, err := NewApp(ctx, cfg, prometheus.NewRegistry()); err == nil {
 		t.Fatal("NewApp succeeded against an unreachable database")
 	}
@@ -80,7 +80,7 @@ func TestAppServesLoadedDevicesAndShutsDownCleanly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var env struct {
 		Data struct{ ID string } `json:"data"`
 	}
@@ -122,7 +122,7 @@ func TestStageDeadlinesGiveEachStageItsOwnSlice(t *testing.T) {
 	if got := parentDeadline.Sub(mqttDeadline); got != registryWaitBudget+batcherFlushBudget {
 		t.Fatalf("later stages reserve = %s, want %s", got, registryWaitBudget+batcherFlushBudget)
 	}
-	if httpSlice := httpDeadline.Sub(time.Now()); httpSlice < time.Second {
+	if httpSlice := time.Until(httpDeadline); httpSlice < time.Second {
 		t.Fatalf("http slice too small: %s", httpSlice)
 	}
 }
@@ -134,7 +134,7 @@ func TestRunHonoursCancelWhileConnectingToBroker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer blackhole.Close()
+	defer func() { _ = blackhole.Close() }()
 	go func() {
 		var conns []net.Conn
 		defer func() {
@@ -164,7 +164,8 @@ func TestRunHonoursCancelWhileConnectingToBroker(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	cancel()
 	select {
-	case <-runErr:
+	case err := <-runErr:
+		t.Logf("Run returned: %v", err)
 	case <-time.After(4 * time.Second):
 		t.Fatal("Run ignored cancellation while connecting to the broker")
 	}
@@ -176,7 +177,11 @@ func waitStatus(t *testing.T, url string, want int, timeout time.Duration) {
 	deadline := time.Now().Add(timeout)
 	last := 0
 	for time.Now().Before(deadline) {
-		if resp, err := http.Get(url); err == nil {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatalf("build request for %s: %v", url, err)
+		}
+		if resp, err := http.DefaultClient.Do(req); err == nil {
 			last = resp.StatusCode
 			_ = resp.Body.Close()
 			if last == want {
@@ -207,7 +212,8 @@ func TestRunShutsDownCleanlyWithSilentClientConnection(t *testing.T) {
 	t.Cleanup(func() {
 		cancel()
 		select {
-		case <-runErr:
+		case err := <-runErr:
+			t.Logf("Run returned: %v", err)
 		case <-time.After(shutdownTimeout):
 		}
 	})
@@ -217,7 +223,7 @@ func TestRunShutsDownCleanlyWithSilentClientConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer silent.Close()
+	defer func() { _ = silent.Close() }()
 	time.Sleep(200 * time.Millisecond) // let the server accept it
 
 	start := time.Now()

@@ -12,7 +12,7 @@ func env(m map[string]string) func(string) string {
 }
 
 func TestLoad(t *testing.T) {
-	base := map[string]string{
+	base := map[string]string{ //nolint:gosec // G101: fake DSN fixture
 		"DATABASE_URL": "postgres://u:p@localhost:5432/nexora",
 		"MQTT_URL":     "mqtt://127.0.0.1:1883",
 	}

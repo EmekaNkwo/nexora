@@ -10,6 +10,7 @@ import (
 	"time"
 )
 
+// Config holds the validated process configuration read from the environment.
 type Config struct {
 	DatabaseURL    string
 	MQTTURL        string
@@ -19,6 +20,7 @@ type Config struct {
 	ReportInterval time.Duration
 }
 
+// Load reads and validates configuration through getenv, applying defaults and joining every problem found.
 func Load(getenv func(string) string) (Config, error) {
 	get := func(key, def string) string {
 		if v := strings.TrimSpace(getenv(key)); v != "" {

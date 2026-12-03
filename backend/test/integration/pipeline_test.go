@@ -141,7 +141,7 @@ func getJSON(ctx context.Context, url string, out any) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return err
@@ -264,7 +264,7 @@ func startStack(t *testing.T) *stack {
 		return getJSON(ctx, base+"/readyz", &status)
 	})
 
-	conn, _, err = websocket.Dial(wsCtx, "ws://"+a.Addr()+"/ws", nil)
+	conn, _, err = websocket.Dial(wsCtx, "ws://"+a.Addr()+"/ws", nil) //nolint:bodyclose // the websocket library owns and closes the handshake response body
 	if err != nil {
 		t.Fatalf("dial /ws: %v", err)
 	}
@@ -409,7 +409,7 @@ func TestPipelineMQTTToTimescaleToWebSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if err != nil {
 		t.Fatal(err)
 	}

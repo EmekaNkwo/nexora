@@ -534,7 +534,7 @@ func TestRequestLogOmitsQuery(t *testing.T) {
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	defer slog.SetDefault(old)
-	h := requestLog(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	h := requestLog(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/x?secret=1", nil))
 	out := buf.String()
 	if !strings.Contains(out, "path=/x ") || !strings.Contains(out, "status=200") || strings.Contains(out, "secret") {
@@ -551,8 +551,8 @@ func (h hijackWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) { return h.c
 
 func TestRequestLogHijack(t *testing.T) {
 	c1, c2 := net.Pipe()
-	defer c1.Close()
-	defer c2.Close()
+	defer func() { _ = c1.Close() }()
+	defer func() { _ = c2.Close() }()
 	var got net.Conn
 	var hijackErr error
 	h := requestLog(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

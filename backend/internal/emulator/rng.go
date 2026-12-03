@@ -51,13 +51,13 @@ func (r *Rng) Next() float64 {
 }
 
 // Range returns a uniform sample in [min, max).
-func (r *Rng) Range(min, max float64) float64 {
-	return min + r.Next()*(max-min)
+func (r *Rng) Range(lo, hi float64) float64 {
+	return lo + r.Next()*(hi-lo)
 }
 
 // Int returns a uniform integer in [min, max].
-func (r *Rng) Int(min, max int) int {
-	return int(math.Floor(float64(min) + r.Next()*float64(max-min+1)))
+func (r *Rng) Int(lo, hi int) int {
+	return int(math.Floor(float64(lo) + r.Next()*float64(hi-lo+1)))
 }
 
 // Chance reports true with probability p.
@@ -115,12 +115,12 @@ func DeriveSeed(parent uint32, key string) uint32 {
 	return hash
 }
 
-func clamp(value, min, max float64) float64 {
-	if value < min {
-		return min
+func clamp(value, lo, hi float64) float64 {
+	if value < lo {
+		return lo
 	}
-	if value > max {
-		return max
+	if value > hi {
+		return hi
 	}
 	return value
 }

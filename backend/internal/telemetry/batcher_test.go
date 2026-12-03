@@ -55,10 +55,10 @@ type blockingWriter struct {
 }
 
 func (w *blockingWriter) CopyRows(ctx context.Context, rows []store.Row) (int64, error) {
-	w.fakeWriter.mu.Lock()
+	w.mu.Lock()
 	first := !w.blocked
 	w.blocked = true
-	w.fakeWriter.mu.Unlock()
+	w.mu.Unlock()
 	if first {
 		close(w.entered)
 		<-ctx.Done()

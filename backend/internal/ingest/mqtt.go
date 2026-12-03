@@ -17,17 +17,17 @@ import (
 )
 
 const (
-	keepAliveSeconds          = 30
-	sessionExpirySeconds      = 60
-	connectWait               = 10 * time.Second
-	subscribeTimeout          = 10 * time.Second
-	clientIDPrefix            = "nexora-server-"
-	fallbackHostname          = "unknown"
-	qosAtMostOnce        byte = 0
-	qosAtLeastOnce       byte = 1
-	subscribeBackoffMin       = time.Second
-	subscribeBackoffMax       = 30 * time.Second
-	subackFailure        byte = 0x80 // SUBACK reason codes at or above this refuse the filter
+	keepAliveSeconds             = 30
+	sessionExpirySeconds         = 60
+	connectWait                  = 10 * time.Second
+	subscribeTimeout             = 10 * time.Second
+	clientIDPrefix               = "nexora-server-"
+	fallbackHostname             = "unknown"
+	qosAtMostOnce           byte = 0
+	qosAtLeastOnce          byte = 1
+	subscribeBackoffBase         = time.Second
+	subscribeBackoffCeiling      = 30 * time.Second
+	subackFailure           byte = 0x80 // SUBACK reason codes at or above this refuse the filter
 )
 
 // Subscription is a live broker connection plus whether its topic subscription is active.
@@ -104,10 +104,10 @@ func (s *Subscription) markSubscribed(gen uint64) bool {
 	return true
 }
 
-// subscribeLoop calls attempt until it succeeds, backing off from base up to max between
+// subscribeLoop calls attempt until it succeeds, backing off from base up to ceiling between
 // failures. It stops when ctx ends or the connection generation changes, and only marks the
 // subscription active if gen is still live when attempt succeeds.
-func (s *Subscription) subscribeLoop(ctx context.Context, gen uint64, base, max time.Duration, attempt func(context.Context) error) {
+func (s *Subscription) subscribeLoop(ctx context.Context, gen uint64, base, ceiling time.Duration, attempt func(context.Context) error) {
 	delay := base
 	for s.current(gen) {
 		err := attempt(ctx)
@@ -132,7 +132,7 @@ func (s *Subscription) subscribeLoop(ctx context.Context, gen uint64, base, max 
 			return
 		case <-timer.C:
 		}
-		delay = min(delay*2, max)
+		delay = min(delay*2, ceiling)
 	}
 }
 
@@ -179,7 +179,7 @@ func Subscribe(ctx context.Context, brokerURL string, h *Handler) (*Subscription
 		OnConnectionUp: func(cm *autopaho.ConnectionManager, _ *paho.Connack) {
 			// OnConnectionUp must not block, so subscribe from a goroutine.
 			gen := sub.connectionUp()
-			go sub.subscribeLoop(ctx, gen, subscribeBackoffMin, subscribeBackoffMax, func(ctx context.Context) error {
+			go sub.subscribeLoop(ctx, gen, subscribeBackoffBase, subscribeBackoffCeiling, func(ctx context.Context) error {
 				subCtx, cancel := context.WithTimeout(ctx, subscribeTimeout)
 				defer cancel()
 				return subscribeAll(subCtx, cm.Subscribe, filters)

@@ -4,6 +4,7 @@ package store
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 
@@ -25,9 +26,15 @@ func mustSub(fsys fs.FS, dir string) fs.FS {
 }
 
 // Migrate applies all pending schema migrations.
-func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
+func Migrate(ctx context.Context, pool *pgxpool.Pool) (err error) {
 	db := stdlib.OpenDBFromPool(pool)
-	defer db.Close()
+	defer func() {
+		// Closing the pool-backed handle only releases the wrapper; surface a failure
+		// without masking an earlier migration error.
+		if cerr := db.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("close migration db handle: %w", cerr))
+		}
+	}()
 	provider, err := goose.NewProvider(goose.DialectPostgres, db, mustSub(migrations, "migrations"))
 	if err != nil {
 		return fmt.Errorf("goose provider: %w", err)

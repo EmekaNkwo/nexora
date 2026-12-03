@@ -124,7 +124,7 @@ func run(opts options) error {
 	}()
 	slog.Info("control api listening", "addr", opts.control)
 
-	fleet := emulator.NewFleet(uint32(opts.seed), opts.devices)
+	fleet := emulator.NewFleet(uint32(opts.seed), opts.devices) //nolint:gosec // G115: parseFlags rejects seeds above 1<<32-1
 	cfg := emulator.ClientConfig{BrokerURL: opts.broker, Interval: opts.interval}
 	var wg sync.WaitGroup
 	startFleet(ctx, fleet, cfg, faults, opts.connectRate, &wg)

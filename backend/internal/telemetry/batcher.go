@@ -86,7 +86,7 @@ func (b *Batcher) Enqueue(rows []store.Row) (accepted int) {
 	accepted = min(max(room, 0), len(rows))
 	b.queue = append(b.queue, rows[:accepted]...)
 	b.stats.Enqueued += uint64(accepted)
-	b.stats.Dropped += uint64(len(rows) - accepted)
+	b.stats.Dropped += uint64(len(rows) - accepted) //nolint:gosec // G115: 0 <= accepted <= len(rows), so the difference is non-negative
 	full := len(b.queue) >= b.cfg.MaxBatch
 	b.mu.Unlock()
 	if full {
@@ -135,6 +135,7 @@ func (b *Batcher) Run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
+			//nolint:contextcheck // deliberate: ctx is already cancelled; the final flush needs a fresh deadline
 			b.finalFlush()
 			return nil
 		case <-ticker.C:
@@ -182,7 +183,7 @@ func (b *Batcher) write(ctx context.Context, batch []store.Row) bool {
 		n, err := b.w.CopyRows(ctx, batch)
 		if err == nil {
 			b.mu.Lock()
-			b.stats.Written += uint64(n)
+			b.stats.Written += uint64(n) //nolint:gosec // G115: CopyRows returns a row count, never negative on success
 			b.mu.Unlock()
 			return true
 		}
