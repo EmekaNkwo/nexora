@@ -80,7 +80,11 @@ func parseBackendURL(raw string) (string, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", fmt.Errorf("--backend must be an http(s) URL with a host, got %q", raw)
+		shown := "(unparseable)"
+		if err == nil {
+			shown = u.Redacted()
+		}
+		return "", fmt.Errorf("--backend must be an http(s) URL with a host, got %s", shown)
 	}
 	return strings.TrimRight(raw, "/"), nil
 }
@@ -128,6 +132,9 @@ func run(opts options) error {
 	slog.Info("control api listening", "addr", opts.control)
 
 	fleet := emulator.NewFleet(uint32(opts.seed), opts.devices) //nolint:gosec // G115: parseFlags rejects seeds above 1<<32-1
+	for _, d := range fleet {
+		runner.Reserve(d.ID)
+	}
 	startFleet(ctx, fleet, runner, opts.connectRate, &wg)
 	slog.Info("fleet started", "devices", len(fleet), "broker", opts.broker)
 
@@ -149,12 +156,12 @@ func run(opts options) error {
 	}
 
 	slog.Info("shutting down")
-	wg.Wait()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		slog.Warn("control api shutdown", "err", err)
 	}
+	wg.Wait()
 	return runErr
 }
 

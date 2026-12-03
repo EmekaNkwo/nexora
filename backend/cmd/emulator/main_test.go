@@ -1,9 +1,17 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestParseBackendURLRedactsCredentials(t *testing.T) {
+	_, err := parseBackendURL("ftp://user:s3cret@nexora")
+	if err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("error must exist and not leak the password: %v", err)
+	}
+}
 
 func TestParseOptions(t *testing.T) {
 	tests := []struct {

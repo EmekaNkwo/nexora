@@ -3,14 +3,20 @@ package emulator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/EmekaNkwo/nexora/backend/internal/device"
+	"github.com/EmekaNkwo/nexora/backend/internal/httpapi"
+	"github.com/EmekaNkwo/nexora/backend/pkg/protocol"
 )
 
 func restoreDevice(id, site string) map[string]any {
@@ -192,6 +198,64 @@ func TestRestoreRejectsOversizedAndMalformed(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRestoreNeverDisplacesFleetDevice(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, page([]map[string]any{restoreDevice("LAG-1000", siteName), restoreDevice("A-2", siteName)}, nil))
+	}))
+	defer srv.Close()
+	rn, started := restoreRunner(t)
+	rn.Reserve("LAG-1000") // fleet id, fleet has not started it yet
+
+	if err := Restore(context.Background(), rn, fastCfg(srv.URL)); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(waitStarted(t, started, 1), ","); got != "A-2" {
+		t.Fatalf("started %q, want only A-2", got)
+	}
+	fleetDev := NewFleet(1, 1)[0]
+	fleetDev.ID = "LAG-1000"
+	if err := rn.Start(fleetDev); err != nil {
+		t.Fatalf("fleet device must still start: %v", err)
+	}
+}
+
+func TestRestoreAgainstRealRouter(t *testing.T) {
+	views := make([]device.View, 0, 3)
+	for _, id := range []string{"A-1", "A-2", "A-3"} {
+		views = append(views, device.View{ID: id, Name: id, Type: "temperature-sensor", Model: "NX-T100", Firmware: "v1",
+			Location: protocol.Location{Site: siteName, City: "Lagos", Region: "West Africa"}, Status: "offline", Origin: "api", Latest: map[string]float64{}})
+	}
+	views = append(views, device.View{ID: "SELF-1", Name: "s", Type: "temperature-sensor", Model: "NX-T100", Firmware: "v1",
+		Location: protocol.Location{Site: siteName}, Origin: "self", Latest: map[string]float64{}})
+	srv := httptest.NewServer(httpapi.NewRouter(httpapi.Deps{Devices: stubDevices{views}}))
+	defer srv.Close()
+	rn, started := restoreRunner(t)
+
+	if err := Restore(context.Background(), rn, fastCfg(srv.URL+"/")); err != nil {
+		t.Fatal(err)
+	}
+	got := waitStarted(t, started, 3)
+	slices.Sort(got)
+	if strings.Join(got, ",") != "A-1,A-2,A-3" {
+		t.Fatalf("started %v", got)
+	}
+}
+
+type stubDevices struct{ views []device.View }
+
+func (s stubDevices) List() []device.View { return slices.Clone(s.views) }
+func (s stubDevices) Get(id string) (device.View, bool) {
+	for _, v := range s.views {
+		if v.ID == id {
+			return v, true
+		}
+	}
+	return device.View{}, false
+}
+func (s stubDevices) Register(context.Context, device.Registration) (device.View, error) {
+	return device.View{}, errors.New("not supported")
 }
 
 func TestRestoreRepeatedCursorFails(t *testing.T) {

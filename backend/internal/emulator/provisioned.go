@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/EmekaNkwo/nexora/backend/pkg/protocol"
@@ -58,12 +59,14 @@ func NewProvisionedDevice(seed uint32, id, deviceType, model, firmware string, s
 		d.State[e.Key] = NewSignalState(e.Config, r)
 	}
 	d.heading = r.Range(0, 360)
-	if info.Mobile {
-		d.speedKmh = r.Range(12, 72)
-	}
 	for step := 0; step < settleSteps; step++ {
 		at := settleAnchor.Add(-time.Duration(settleSteps-step) * 5 * time.Second)
 		d.advance(at, settleDT, false, 0)
+	}
+	// Speed is set after settling so mobile devices do not drift and the
+	// first hello reports the site centre.
+	if info.Mobile {
+		d.speedKmh = r.Range(12, 72)
 	}
 	return d, nil
 }
@@ -91,18 +94,16 @@ func (r *Runner) PowerOn(req PowerOnRequest) error {
 }
 
 func (r *Runner) startProvisioned(id, deviceType, model, firmware string, site Site) error {
+	firmware = strings.TrimSpace(firmware)
 	if !protocol.ValidDeviceID(id) {
 		return fmt.Errorf("%w: invalid device id", ErrInvalidProvision)
 	}
 	if firmware == "" || len(firmware) > protocol.MaxIdentLen {
 		return fmt.Errorf("%w: firmwareVersion must be 1-%d characters", ErrInvalidProvision, protocol.MaxIdentLen)
 	}
-	if r.Running(id) {
-		return ErrAlreadyRunning
-	}
 	d, err := NewProvisionedDevice(r.seed, id, deviceType, model, firmware, site)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidProvision, err)
 	}
-	return r.Start(d)
+	return r.start(d, false)
 }

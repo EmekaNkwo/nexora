@@ -206,3 +206,58 @@ func TestControlHandlerWithoutRunnerHasNoDevicesRoute(t *testing.T) {
 		t.Fatal("route must not exist without a runner")
 	}
 }
+
+func TestRunnerReservedFleetIDsRejectProvisioning(t *testing.T) {
+	rn, _, _ := newTestRunner(t)
+	rn.Reserve("LAG-1000")
+	h := ControlHandlerWithRunner(NewFaults(), []string{testOrigin}, rn)
+	body := `{"id":"LAG-1000","type":"temperature-sensor","model":"NX-T100","firmwareVersion":"v1","siteId":"site-lagos-cold"}`
+	if rec := doPost(h, "/devices", body); rec.Code != http.StatusConflict {
+		t.Fatalf("status %d, want 409 for reserved fleet id", rec.Code)
+	}
+	d, _ := NewProvisionedDevice(1, "LAG-1000", "temperature-sensor", "NX-T100", "v", siteByID(t, "site-lagos-cold"))
+	if err := rn.Start(d); err != nil {
+		t.Fatalf("fleet start of a reserved id must succeed: %v", err)
+	}
+}
+
+func TestPowerOnTrimsFirmware(t *testing.T) {
+	rn, _, _ := newTestRunner(t)
+	gotCh := make(chan string, 1)
+	rn.run = func(ctx context.Context, d *Device, _ ClientConfig, _ *Faults) error {
+		gotCh <- d.Firmware
+		<-ctx.Done()
+		return nil
+	}
+	err := rn.PowerOn(PowerOnRequest{ID: "LAG-8100", Type: "temperature-sensor", Model: "NX-T100", Firmware: "  v1.2 ", SiteID: "site-lagos-cold"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	select {
+	case got = <-gotCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("device never started")
+	}
+	if got != "v1.2" {
+		t.Fatalf("firmware %q", got)
+	}
+	if err := rn.PowerOn(PowerOnRequest{ID: "LAG-8101", Type: "temperature-sensor", Model: "NX-T100", Firmware: "   ", SiteID: "site-lagos-cold"}); err == nil {
+		t.Fatal("blank firmware accepted")
+	}
+}
+
+func TestProvisionedMobileDeviceStartsAtSiteCentre(t *testing.T) {
+	site := siteByID(t, "site-ikeja-fleet")
+	d, err := NewProvisionedDevice(9, "IKJ-8200", "vehicle-tracker", "NX-VT7", "v1", site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Lat != site.Lat || d.Lng != site.Lng {
+		t.Fatalf("drifted to %v,%v", d.Lat, d.Lng)
+	}
+	d.Step(time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), 2, nil)
+	if d.Lat == site.Lat && d.Lng == site.Lng {
+		t.Fatal("mobile device never moves after start")
+	}
+}
