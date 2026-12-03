@@ -137,27 +137,45 @@ type running struct {
 	hubDone, sweeperDone, batcherDone, serveDone        chan struct{}
 }
 
+// componentContexts are the per-component contexts. They deliberately do not inherit from Run's
+// ctx: each component is cancelled explicitly so shutdown can stop them in dependency order.
+type componentContexts struct {
+	hub, sweeper, batcher, mqtt                         context.Context
+	cancelHub, cancelSweeper, cancelBatcher, cancelMQTT context.CancelFunc
+}
+
+func newComponentContexts() componentContexts {
+	var c componentContexts
+	c.hub, c.cancelHub = context.WithCancel(context.Background())
+	c.sweeper, c.cancelSweeper = context.WithCancel(context.Background())
+	c.batcher, c.cancelBatcher = context.WithCancel(context.Background())
+	c.mqtt, c.cancelMQTT = context.WithCancel(context.Background())
+	return c
+}
+
 // Run starts every component and blocks until ctx is cancelled or a component fails, then shuts
 // down in order within 15 s. It returns nil after a clean, requested shutdown.
-func (a *App) Run(ctx context.Context) error { //nolint:contextcheck // deliberate: component contexts are detached from ctx so shutdown can stop them in dependency order
-	// Components get their own contexts so shutdown can stop them in dependency order.
-	hubCtx, cancelHub := context.WithCancel(context.Background())
-	sweeperCtx, cancelSweeper := context.WithCancel(context.Background())
-	batcherCtx, cancelBatcher := context.WithCancel(context.Background())
-	mqttCtx, cancelMQTT := context.WithCancel(context.Background())
+//
+//nolint:contextcheck // deliberate: component contexts are detached from ctx (see componentContexts); kept to this thin wrapper
+func (a *App) Run(ctx context.Context) error {
+	return a.run(ctx, newComponentContexts())
+}
+
+func (a *App) run(ctx context.Context, cc componentContexts) error {
+	cancelMQTT := cc.cancelMQTT
 	r := &running{
-		cancelHub: cancelHub, cancelSweeper: cancelSweeper, cancelBatcher: cancelBatcher, cancelMQTT: cancelMQTT,
+		cancelHub: cc.cancelHub, cancelSweeper: cc.cancelSweeper, cancelBatcher: cc.cancelBatcher, cancelMQTT: cc.cancelMQTT,
 		hubDone: make(chan struct{}), sweeperDone: make(chan struct{}), batcherDone: make(chan struct{}),
 	}
 	failed := make(chan error, 2)
 	serveDone := make(chan struct{})
 	r.serveDone = serveDone
 
-	go func() { defer close(r.batcherDone); report(failed, "batcher", a.batcher.Run(batcherCtx)) }()
-	go func() { defer close(r.hubDone); a.hub.Run(hubCtx) }()
+	go func() { defer close(r.batcherDone); report(failed, "batcher", a.batcher.Run(cc.batcher)) }()
+	go func() { defer close(r.hubDone); a.hub.Run(cc.hub) }()
 	go func() {
 		defer close(r.sweeperDone)
-		device.RunSweeper(sweeperCtx, a.registry, a.cfg.ReportInterval, a.cfg.ReportInterval, time.Now)
+		device.RunSweeper(cc.sweeper, a.registry, a.cfg.ReportInterval, a.cfg.ReportInterval, time.Now)
 	}()
 	go func() {
 		defer close(serveDone)
@@ -174,7 +192,7 @@ func (a *App) Run(ctx context.Context) error { //nolint:contextcheck // delibera
 	}
 	subbed := make(chan subResult, 1)
 	go func() {
-		sub, err := ingest.Subscribe(mqttCtx, a.cfg.MQTTURL, a.handler)
+		sub, err := ingest.Subscribe(cc.mqtt, a.cfg.MQTTURL, a.handler)
 		subbed <- subResult{sub, err}
 	}()
 

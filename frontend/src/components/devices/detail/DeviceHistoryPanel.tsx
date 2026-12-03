@@ -100,25 +100,25 @@ export function DeviceHistoryPanel({ device }: { readonly device: Device }) {
 
       <PanelBody flush className="px-1 pt-3">
         <div data-testid="history-chart">
-        {series.status === "error" ? (
-          <ErrorState
-            title="Could not load history"
-            description={series.error}
-            onRetry={series.retry}
-            className="h-[300px] justify-center py-0"
-          />
-        ) : series.status === "loading" ? (
-          <ChartSkeleton height={300} />
-        ) : (
-          <TelemetryChart
-            points={series.points}
-            metric={metric}
-            range={range}
-            threshold={threshold}
-            liveFrom={series.synthesised ? series.liveFrom : undefined}
-            height={300}
-          />
-        )}
+          {series.status === "error" ? (
+            <ErrorState
+              title="Could not load history"
+              description={series.error}
+              onRetry={series.retry}
+              className="h-[300px] justify-center py-0"
+            />
+          ) : series.status === "loading" ? (
+            <ChartSkeleton height={300} />
+          ) : (
+            <TelemetryChart
+              points={series.points}
+              metric={metric}
+              range={range}
+              threshold={threshold}
+              liveFrom={series.synthesised ? series.liveFrom : undefined}
+              height={300}
+            />
+          )}
         </div>
       </PanelBody>
 

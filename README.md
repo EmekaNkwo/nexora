@@ -82,8 +82,8 @@ Backend probes: `GET :8080/healthz`, `GET :8080/readyz`, `GET :8080/metrics`.
 
 ```bash
 cd backend
-make test              # unit tests, -race
-make cover             # unit tests + coverage total (CI requires >= 80%)
+make test              # all packages with -race, incl. ./test/integration (needs Docker)
+make cover             # internal/ + pkg/ with coverage total (CI requires >= 80%); store/app tests also use Docker
 make test-integration  # end-to-end MQTT -> Timescale -> WebSocket; needs Docker
 
 cd frontend

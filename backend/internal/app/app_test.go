@@ -165,7 +165,9 @@ func TestRunHonoursCancelWhileConnectingToBroker(t *testing.T) {
 	cancel()
 	select {
 	case err := <-runErr:
-		t.Logf("Run returned: %v", err)
+		if err != nil {
+			t.Fatalf("Run returned %v, want nil after cancellation while connecting", err)
+		}
 	case <-time.After(4 * time.Second):
 		t.Fatal("Run ignored cancellation while connecting to the broker")
 	}
@@ -213,7 +215,9 @@ func TestRunShutsDownCleanlyWithSilentClientConnection(t *testing.T) {
 		cancel()
 		select {
 		case err := <-runErr:
-			t.Logf("Run returned: %v", err)
+			if err != nil {
+				t.Errorf("Run returned %v, want nil on cleanup shutdown", err)
+			}
 		case <-time.After(shutdownTimeout):
 		}
 	})
