@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/EmekaNkwo/nexora/backend/internal/device"
 	"github.com/EmekaNkwo/nexora/backend/pkg/protocol"
@@ -28,11 +30,11 @@ type provisionRequest struct {
 	Model    string `json:"model"`
 	Firmware string `json:"firmwareVersion"`
 	Location struct {
-		Lat    float64 `json:"lat"`
-		Lng    float64 `json:"lng"`
-		Site   string  `json:"site"`
-		City   string  `json:"city"`
-		Region string  `json:"region"`
+		Lat    *float64 `json:"lat"`
+		Lng    *float64 `json:"lng"`
+		Site   string   `json:"site"`
+		City   string   `json:"city"`
+		Region string   `json:"region"`
 	} `json:"location"`
 }
 
@@ -58,7 +60,7 @@ func (a *api) registerDevice(w http.ResponseWriter, r *http.Request) {
 	v, err := a.Devices.Register(r.Context(), reg)
 	switch {
 	case errors.Is(err, device.ErrExists):
-		respondError(w, http.StatusConflict, "device_exists", fmt.Sprintf("Device %s already exists", reg.ID))
+		writeJSON(w, http.StatusConflict, envelope{Error: &apiError{Code: "device_exists", Message: fmt.Sprintf("Device %s already exists", reg.ID), Field: "id"}})
 	case err != nil:
 		internalError(w, r, err)
 	default:
@@ -95,7 +97,7 @@ func decodeProvisionBody(w http.ResponseWriter, r *http.Request, dst *provisionR
 // validate checks every field in document order and returns the registration with trimmed strings.
 func (p provisionRequest) validate() (device.Registration, error) {
 	name := strings.TrimSpace(p.Name)
-	loc := protocol.Location{Lat: p.Location.Lat, Lng: p.Location.Lng, Site: strings.TrimSpace(p.Location.Site),
+	loc := protocol.Location{Site: strings.TrimSpace(p.Location.Site),
 		City: strings.TrimSpace(p.Location.City), Region: strings.TrimSpace(p.Location.Region)}
 	model, fw := strings.TrimSpace(p.Model), strings.TrimSpace(p.Firmware)
 	checks := []struct {
@@ -103,12 +105,12 @@ func (p provisionRequest) validate() (device.Registration, error) {
 		err   string
 	}{
 		{"id", boolMsg(protocol.ValidDeviceID(p.ID), "must be 1-64 letters, digits, - or _, starting with a letter or digit")},
-		{"name", lengthMsg(name, maxDeviceName)},
+		{"name", runeLengthMsg(name, maxDeviceName)},
 		{"type", boolMsg(slices.Contains(protocol.DeviceTypeList(), p.Type), "must be a known device type")},
 		{"model", lengthMsg(model, protocol.MaxIdentLen)},
 		{"firmwareVersion", lengthMsg(fw, protocol.MaxIdentLen)},
-		{"location.lat", boolMsg(p.Location.Lat >= -maxAbsLat && p.Location.Lat <= maxAbsLat, "must be between -90 and 90")},
-		{"location.lng", boolMsg(p.Location.Lng >= -maxAbsLng && p.Location.Lng <= maxAbsLng, "must be between -180 and 180")},
+		{"location.lat", rangeMsg(p.Location.Lat, maxAbsLat)},
+		{"location.lng", rangeMsg(p.Location.Lng, maxAbsLng)},
 		{"location.site", lengthMsg(loc.Site, protocol.MaxNameLen)},
 		{"location.city", lengthMsg(loc.City, protocol.MaxIdentLen)},
 		{"location.region", lengthMsg(loc.Region, protocol.MaxIdentLen)},
@@ -118,6 +120,7 @@ func (p provisionRequest) validate() (device.Registration, error) {
 			return device.Registration{}, &fieldError{c.field, c.err}
 		}
 	}
+	loc.Lat, loc.Lng = *p.Location.Lat, *p.Location.Lng // presence checked above
 	return device.Registration{ID: p.ID, Name: name, Type: p.Type, Model: model, Firmware: fw, Location: loc}, nil
 }
 
@@ -128,12 +131,46 @@ func boolMsg(ok bool, msg string) string {
 	return msg
 }
 
-// lengthMsg checks an already-trimmed string is non-empty and at most limit bytes.
-func lengthMsg(v string, limit int) string {
+// rangeMsg checks a required coordinate lies within [-limit, limit].
+func rangeMsg(v *float64, limit float64) string {
 	switch {
-	case v == "":
+	case v == nil:
+		return "is required"
+	case *v < -limit || *v > limit:
+		return fmt.Sprintf("must be between %g and %g", -limit, limit)
+	}
+	return ""
+}
+
+// textMsg rejects empty strings and text Postgres or the UI cannot hold: control characters (including NUL)
+// and U+FFFD, which is what the JSON decoder substitutes for invalid UTF-8.
+func textMsg(v string) string {
+	if v == "" {
 		return "must not be empty"
-	case len(v) > limit:
+	}
+	if strings.ContainsFunc(v, func(r rune) bool { return unicode.IsControl(r) || r == utf8.RuneError }) {
+		return "must be valid text without control characters"
+	}
+	return ""
+}
+
+// lengthMsg checks an already-trimmed string is valid text of at most limit bytes.
+func lengthMsg(v string, limit int) string {
+	if msg := textMsg(v); msg != "" {
+		return msg
+	}
+	if len(v) > limit {
+		return fmt.Sprintf("must be at most %d bytes", limit)
+	}
+	return ""
+}
+
+// runeLengthMsg is lengthMsg counting characters instead of bytes.
+func runeLengthMsg(v string, limit int) string {
+	if msg := textMsg(v); msg != "" {
+		return msg
+	}
+	if utf8.RuneCountInString(v) > limit {
 		return fmt.Sprintf("must be at most %d characters", limit)
 	}
 	return ""

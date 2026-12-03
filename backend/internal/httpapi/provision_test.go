@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -119,7 +120,7 @@ func TestPostDeviceCreated(t *testing.T) {
 	if err := json.Unmarshal(genv.Data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != len(data) {
+	if !reflect.DeepEqual(data, got) {
 		t.Fatalf("shape differs: post %v get %v", data, got)
 	}
 }
@@ -140,7 +141,7 @@ func TestPostDeviceDuplicate(t *testing.T) {
 	h, _, pub, _ := provisionRouter(t)
 	post(t, h, validBody, "application/json")
 	rec, env := post(t, h, validBody, "application/json")
-	if rec.Code != http.StatusConflict || errField(env, "code") != "device_exists" || errField(env, "message") != "Device API-1 already exists" {
+	if rec.Code != http.StatusConflict || errField(env, "code") != "device_exists" || errField(env, "message") != "Device API-1 already exists" || errField(env, "field") != "id" {
 		t.Fatalf("status %d env %v", rec.Code, env)
 	}
 	if len(pub.events) != 1 {
@@ -158,6 +159,7 @@ func TestPostDeviceValidation(t *testing.T) {
 		{"empty id", mutate(`"API-1"`, `""`), "id"},
 		{"empty name", mutate(`"Front Door"`, `"   "`), "name"},
 		{"long name", mutate(`"Front Door"`, `"`+long(129)+`"`), "name"},
+		{"long name in runes", mutate(`"Front Door"`, `"`+strings.Repeat("é", 129)+`"`), "name"},
 		{"unknown type", mutate(`"motion-sensor"`, `"toaster"`), "type"},
 		{"empty model", mutate(`"NX-M1"`, `""`), "model"},
 		{"long model", mutate(`"NX-M1"`, `"`+long(65)+`"`), "model"},
@@ -173,6 +175,13 @@ func TestPostDeviceValidation(t *testing.T) {
 		{"lat too low", mutate(`"lat":6.5`, `"lat":-91`), "location.lat"},
 		{"lng too high", mutate(`"lng":3.4`, `"lng":180.1`), "location.lng"},
 		{"lng too low", mutate(`"lng":3.4`, `"lng":-181`), "location.lng"},
+		{"nul in name", mutate(`"Front Door"`, `"a\u0000b"`), "name"},
+		{"control char in model", mutate(`"NX-M1"`, `"NX\nM1"`), "model"},
+		{"nul in site", mutate(`"Lagos Cold Storage"`, `"La\u0000gos"`), "location.site"},
+		{"invalid utf8 in city", mutate(`"Lagos"`, "\"La\xffgos\""), "location.city"},
+		{"missing lat", mutate(`"lat":6.5,`, ``), "location.lat"},
+		{"missing lng", mutate(`"lng":3.4,`, ``), "location.lng"},
+		{"missing location", `{"id":"API-1","name":"n","type":"motion-sensor","model":"m","firmwareVersion":"1"}`, "location.lat"},
 		{"wrong json type", mutate(`"lat":6.5`, `"lat":"north"`), "location.lat"},
 	}
 	for _, tc := range cases {
@@ -189,6 +198,14 @@ func TestPostDeviceValidation(t *testing.T) {
 				t.Fatal("invalid request had side effects")
 			}
 		})
+	}
+}
+
+func TestPostDeviceNameCountsRunes(t *testing.T) {
+	h, _, _, _ := provisionRouter(t)
+	body := strings.Replace(validBody, `"Front Door"`, `"`+strings.Repeat("é", 128)+`"`, 1) // 256 bytes, 128 characters
+	if rec, _ := post(t, h, body, "application/json"); rec.Code != http.StatusCreated {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -280,4 +297,14 @@ func TestCORSAllowsPost(t *testing.T) {
 
 func helloForTest() protocol.Hello {
 	return protocol.Hello{Type: "motion-sensor", Model: "NX-M1", Firmware: "1.0.0", Location: protocol.Location{Site: "Abuja"}}
+}
+
+func TestCORSDeniedOriginPostPreflight(t *testing.T) {
+	h, _ := newTestRouter(t, nil)
+	rec, _ := do(t, h, http.MethodOptions, "/api/v1/devices", map[string]string{
+		"Origin": "http://evil.example", "Access-Control-Request-Method": "POST"})
+	hd := rec.Header()
+	if hd.Get("Access-Control-Allow-Origin") != "" || hd.Get("Access-Control-Allow-Methods") != "" {
+		t.Fatalf("denied origin got CORS headers: %v", hd)
+	}
 }
