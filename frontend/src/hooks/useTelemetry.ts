@@ -3,11 +3,13 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { useCoarseNow } from "@/hooks/useClock";
+import { statsFromRemote, useRemoteHistory } from "@/hooks/useRemoteHistory";
 
 import { simulationEngine } from "@/services/simulator/simulationEngine";
 import { aggregateForRange, downsampleLttb } from "@/services/telemetry/aggregation";
 import { needsSynthesis, stitchSeries, synthesiseHistory } from "@/services/telemetry/history";
 import { telemetryRepository } from "@/services/telemetry/telemetryRepository";
+import { isBackendMode } from "@/services/websocket/transport";
 import type {
   AggregatedPoint,
   MetricKey,
@@ -71,6 +73,12 @@ export interface TelemetrySeries {
   readonly synthesised: boolean;
   /** Timestamp from which points are real recorded samples. */
   readonly liveFrom: number | undefined;
+  /** Backend mode only: request progress. Simulator series are always "ready". */
+  readonly status: "ready" | "loading" | "error";
+  /** Backend mode only: why the request failed. */
+  readonly error?: string;
+  /** Backend mode only: re-issue a failed request. */
+  readonly retry?: () => void;
 }
 
 const EMPTY_SERIES: TelemetrySeries = {
@@ -78,6 +86,7 @@ const EMPTY_SERIES: TelemetrySeries = {
   stats: EMPTY_METRIC_STATS,
   synthesised: false,
   liveFrom: undefined,
+  status: "ready",
 };
 
 /**
@@ -104,14 +113,36 @@ export function useTelemetrySeries(
   const bucketMs = TIME_RANGES[range].durationMs / TIME_RANGES[range].buckets;
   const quantisedNow = useCoarseNow(bucketMs);
 
-  return useMemo(() => {
+  // In backend mode the server owns history; the local ring buffer and the
+  // regenerated tail are not consulted at all (and never used as a fallback).
+  const backend = isBackendMode();
+  const remote = useRemoteHistory(backend, deviceId, metric, TIME_RANGES[range], quantisedNow);
+
+  const remoteSeries = useMemo((): TelemetrySeries => {
+    const { state, retry } = remote;
+    if (state.status === "ready") {
+      return {
+        points: state.result.points,
+        stats: statsFromRemote(state.result),
+        synthesised: false,
+        liveFrom: undefined,
+        status: "ready",
+      };
+    }
+    if (state.status === "error") {
+      return { ...EMPTY_SERIES, status: "error", error: state.message, retry };
+    }
+    return { ...EMPTY_SERIES, status: "loading" };
+  }, [remote]);
+
+  const localSeries = useMemo((): TelemetrySeries => {
     // `revision` is this memo's invalidation signal: the data is read
     // imperatively out of the repository below, so nothing else in the
     // dependency list changes when new samples land.
     void revision;
     // The clock reports 0 until mounted, which keeps server and client markup
     // identical. There is no window to aggregate yet.
-    if (!deviceId || quantisedNow === 0) return EMPTY_SERIES;
+    if (backend || !deviceId || quantisedNow === 0) return EMPTY_SERIES;
 
     const { durationMs } = TIME_RANGES[range];
     const from = quantisedNow - durationMs;
@@ -122,13 +153,13 @@ export function useTelemetrySeries(
     const oldest = telemetryRepository.getOldestTimestamp(deviceId, metric);
 
     if (!needsSynthesis(range, oldest, quantisedNow)) {
-      return { points: live, stats, synthesised: false, liveFrom: oldest };
+      return { points: live, stats, synthesised: false, liveFrom: oldest, status: "ready" };
     }
 
     const model = simulationEngine.getModel(deviceId);
     const config = model?.profile[metric];
     if (!model || !config) {
-      return { points: live, stats, synthesised: false, liveFrom: oldest };
+      return { points: live, stats, synthesised: false, liveFrom: oldest, status: "ready" };
     }
 
     const synthetic = synthesiseHistory({
@@ -148,8 +179,11 @@ export function useTelemetrySeries(
       stats,
       synthesised: true,
       liveFrom: oldest,
+      status: "ready",
     };
-  }, [deviceId, metric, range, quantisedNow, revision]);
+  }, [backend, deviceId, metric, range, quantisedNow, revision]);
+
+  return backend ? remoteSeries : localSeries;
 }
 
 /**

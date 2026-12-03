@@ -5,10 +5,12 @@ import { useMemo, useState } from "react";
 
 import { Panel, PanelBody, PanelFooter, PanelHeader } from "@/components/shared/Panel";
 import { StatBlock } from "@/components/shared/KpiTile";
+import { ChartSkeleton, ErrorState } from "@/components/shared/states";
 import { TelemetryChart } from "@/components/telemetry/TelemetryChart";
 import { Button } from "@/components/ui/button";
 import { useTelemetrySeries } from "@/hooks/useTelemetry";
 import { resolveThresholds } from "@/services/telemetry/thresholds";
+import { isBackendMode } from "@/services/websocket/transport";
 import { useThresholdStore } from "@/stores/thresholdStore";
 import type { Device } from "@/types/device";
 import { DEVICE_TYPE_DESCRIPTORS } from "@/types/device";
@@ -40,6 +42,7 @@ export function DeviceHistoryPanel({ device }: { readonly device: Device }) {
   }, [device, profiles, metric]);
 
   const { stats } = series;
+  const backend = isBackendMode();
 
   return (
     <Panel flush>
@@ -91,14 +94,25 @@ export function DeviceHistoryPanel({ device }: { readonly device: Device }) {
       </div>
 
       <PanelBody flush className="px-1 pt-3">
-        <TelemetryChart
-          points={series.points}
-          metric={metric}
-          range={range}
-          threshold={threshold}
-          liveFrom={series.synthesised ? series.liveFrom : undefined}
-          height={300}
-        />
+        {series.status === "error" ? (
+          <ErrorState
+            title="Could not load history"
+            description={series.error}
+            onRetry={series.retry}
+            className="h-[300px] justify-center py-0"
+          />
+        ) : series.status === "loading" ? (
+          <ChartSkeleton height={300} />
+        ) : (
+          <TelemetryChart
+            points={series.points}
+            metric={metric}
+            range={range}
+            threshold={threshold}
+            liveFrom={series.synthesised ? series.liveFrom : undefined}
+            height={300}
+          />
+        )}
       </PanelBody>
 
       <div className="grid grid-cols-2 gap-4 border-t border-border px-4 py-3 sm:grid-cols-5">
@@ -115,12 +129,13 @@ export function DeviceHistoryPanel({ device }: { readonly device: Device }) {
 
       <PanelFooter>
         <span>
-          {stats.count} recorded sample{stats.count === 1 ? "" : "s"} in the live buffer
+          {stats.count} recorded sample{stats.count === 1 ? "" : "s"}
+          {backend ? "" : " in the live buffer"}
           {stats.stdDev > 0
             ? ` · σ ${stats.stdDev.toFixed(METRIC_DESCRIPTORS[metric].decimals + 1)}`
             : ""}
         </span>
-        {series.synthesised ? (
+        {backend ? null : series.synthesised ? (
           <span className="text-status-warning/90">
             History before the “live” marker is regenerated from this device&apos;s signal
             model
