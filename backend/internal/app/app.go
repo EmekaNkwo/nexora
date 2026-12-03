@@ -30,6 +30,8 @@ const (
 	shutdownTimeout = 15 * time.Second
 	// readHeaderTimeout also reaps connections that are dialled but never send a request.
 	readHeaderTimeout = 2 * time.Second
+	// idleTimeout closes keep-alive connections that sit unused; it does not affect WebSockets.
+	idleTimeout = 60 * time.Second
 
 	// Budgets held back for the stages after http/hub/mqtt, so a slow client or broker cannot
 	// starve them: the batcher's final flush (5 s in telemetry) plus slack, and registry.Wait.
@@ -108,7 +110,8 @@ func NewApp(ctx context.Context, cfg config.Config, reg *prometheus.Registry) (a
 			AllowedOrigins: cfg.AllowedOrigins,
 		}),
 		ConnState:         a.conns.track,
-		ReadHeaderTimeout: readHeaderTimeout, // no other timeouts: they would kill WebSocket streams
+		ReadHeaderTimeout: readHeaderTimeout, // no read/write timeouts: they would kill WebSocket streams
+		IdleTimeout:       idleTimeout,
 	}
 	a.listener, err = net.Listen("tcp", cfg.HTTPAddr)
 	if err != nil {
@@ -309,6 +312,11 @@ func (a *App) shutdown(ctx context.Context, r *running) error {
 		stageCtx, cancel := context.WithTimeout(ctx, registryWaitBudget)
 		defer cancel()
 		sweepErr := waitDone(stageCtx, r.sweeperDone)
+		if sweepErr != nil {
+			// The sweeper is a producer too (it marks devices offline); if it has not stopped,
+			// skip registry.Wait rather than race its WaitGroup Add.
+			return errors.Join(sweepErr, errors.New("sweeper still running, skipped registry wait"))
+		}
 		if sub := a.sub.Load(); mqttErr != nil && sub != nil {
 			// Disconnect gave up, so handlers may still be running. Wait for the client to be done;
 			// if it is not, skip registry.Wait: a producer racing Wait's WaitGroup is worse than
