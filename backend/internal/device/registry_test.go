@@ -33,12 +33,15 @@ type nopWriter struct{}
 
 func (nopWriter) UpdateStatus(context.Context, string, string, time.Time) error { return nil }
 func (nopWriter) Upsert(context.Context, store.Device) error                    { return nil }
+func (nopWriter) Insert(context.Context, store.Device) error                    { return nil }
 
 // spyWriter records persisted calls.
 type spyWriter struct {
-	mu       sync.Mutex
-	upserts  []store.Device
-	statuses []string
+	mu        sync.Mutex
+	inserts   []store.Device
+	insertErr error
+	upserts   []store.Device
+	statuses  []string
 }
 
 func (w *spyWriter) UpdateStatus(_ context.Context, id, status string, _ time.Time) error {
@@ -46,6 +49,15 @@ func (w *spyWriter) UpdateStatus(_ context.Context, id, status string, _ time.Ti
 	w.statuses = append(w.statuses, id+":"+status)
 	w.mu.Unlock()
 	return errors.New("db down") // errors must be logged, not propagated
+}
+func (w *spyWriter) Insert(_ context.Context, d store.Device) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.insertErr != nil {
+		return w.insertErr
+	}
+	w.inserts = append(w.inserts, d)
+	return nil
 }
 func (w *spyWriter) Upsert(_ context.Context, d store.Device) error {
 	w.mu.Lock()
@@ -323,6 +335,7 @@ func (w blockWriter) UpdateStatus(context.Context, string, string, time.Time) er
 	return nil
 }
 func (blockWriter) Upsert(context.Context, store.Device) error { return nil }
+func (blockWriter) Insert(context.Context, store.Device) error { return nil }
 
 func TestWaitHonoursContext(t *testing.T) {
 	w := blockWriter{release: make(chan struct{})}
@@ -360,5 +373,156 @@ func TestStatusEventsUseServerTimeAndWhitelistReason(t *testing.T) {
 	r.Status(ctx, "LAG-1000", protocol.Status{State: "offline", Reason: "power"})
 	if got := rec.payloads[len(rec.payloads)-1].(StatusChangedEvent).Reason; got != "power" {
 		t.Fatalf("whitelisted reason dropped: %q", got)
+	}
+}
+
+var registration = Registration{ID: "API-1", Name: "Front Door", Type: "motion-sensor", Model: "NX-M1", Firmware: "1.0.0",
+	Location: protocol.Location{Lat: 6.5, Lng: 3.4, Site: "Lagos Cold Storage", City: "Lagos", Region: "West Africa"}}
+
+func TestRegisterStoresSynchronouslyAndEmits(t *testing.T) {
+	rec := &recorder{}
+	w := &spyWriter{}
+	r := NewRegistry(rec, w, func() time.Time { return time.UnixMilli(1000) })
+	v, err := r.Register(context.Background(), registration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(w.inserts) != 1 || w.inserts[0].Origin != store.OriginAPI || w.inserts[0].Name != "Front Door" || w.inserts[0].Status != "offline" {
+		t.Fatalf("inserts %+v", w.inserts) // inserted before Register returned, no Wait needed
+	}
+	if v.Origin != "api" || v.Status != "offline" || v.Name != "Front Door" || len(v.Latest) != 0 || v.Location.Site != "Lagos Cold Storage" {
+		t.Fatalf("view %+v", v)
+	}
+	if got, ok := r.Get("API-1"); !ok || got.Origin != "api" {
+		t.Fatalf("get %+v %v", got, ok)
+	}
+	if got := rec.names(); len(got) != 1 || got[0] != "device.provisioned" {
+		t.Fatalf("events %v", got)
+	}
+	if pe, ok := rec.payloads[0].(ProvisionedEvent); !ok || pe.Device.ID != "API-1" || pe.Device.Origin != "api" {
+		t.Fatalf("payload %+v", rec.payloads[0])
+	}
+}
+
+func TestRegisterDuplicateInMemory(t *testing.T) {
+	r, rec := newReg(time.UnixMilli(1000))
+	_ = r.Hello(context.Background(), "API-1", hello)
+	before := len(rec.names())
+	if _, err := r.Register(context.Background(), registration); !errors.Is(err, ErrExists) {
+		t.Fatalf("err %v", err)
+	}
+	if len(rec.names()) != before {
+		t.Fatalf("events %v", rec.names())
+	}
+}
+
+func TestRegisterStoreErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want error
+	}{
+		"unique violation maps to ErrExists": {store.ErrDeviceExists, ErrExists},
+		"other errors are wrapped":           {errors.New("db down"), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := &recorder{}
+			r := NewRegistry(rec, &spyWriter{insertErr: tc.err}, func() time.Time { return time.UnixMilli(1000) })
+			_, err := r.Register(context.Background(), registration)
+			if err == nil || (tc.want != nil && !errors.Is(err, tc.want)) || (tc.want == nil && errors.Is(err, ErrExists)) {
+				t.Fatalf("err %v", err)
+			}
+			if _, ok := r.Get("API-1"); ok || len(rec.names()) != 0 {
+				t.Fatalf("device kept or event emitted after failure: %v", rec.names())
+			}
+		})
+	}
+}
+
+func TestHelloKeepsNameOfKnownDevice(t *testing.T) {
+	r, _ := newReg(time.UnixMilli(1000))
+	if _, err := r.Register(context.Background(), registration); err != nil {
+		t.Fatal(err)
+	}
+	h := hello
+	h.Location.Site = "Elsewhere"
+	if err := r.Hello(context.Background(), "API-1", h); err != nil {
+		t.Fatal(err)
+	}
+	v, _ := r.Get("API-1")
+	if v.Name != "Front Door" || v.Origin != "api" || v.Location.Site != "Elsewhere" {
+		t.Fatalf("view %+v", v)
+	}
+}
+
+func TestHelloNewDeviceOriginSelfAndLoadCarriesOrigin(t *testing.T) {
+	r, _ := newReg(time.UnixMilli(1000))
+	_ = r.Hello(context.Background(), "LAG-1", hello)
+	if v, _ := r.Get("LAG-1"); v.Origin != "self" {
+		t.Fatalf("origin %q", v.Origin)
+	}
+	r.Load([]store.Device{{ID: "API-2", Origin: store.OriginAPI}, {ID: "OLD-1"}})
+	if v, _ := r.Get("API-2"); v.Origin != "api" {
+		t.Fatalf("origin %q", v.Origin)
+	}
+	if v, _ := r.Get("OLD-1"); v.Origin != "self" {
+		t.Fatalf("empty origin should default to self, got %q", v.Origin)
+	}
+}
+
+// racingWriter runs fn inside Insert, simulating traffic that lands while the INSERT is in flight.
+type racingWriter struct {
+	nopWriter
+	fn func()
+}
+
+func (w racingWriter) Insert(context.Context, store.Device) error {
+	w.fn()
+	return nil
+}
+
+func TestRegisterMergesHelloThatRacedInsert(t *testing.T) {
+	rec := &recorder{}
+	var r *Registry
+	w := racingWriter{fn: func() {
+		_ = r.Hello(context.Background(), "API-1", hello)
+		r.Status(context.Background(), "API-1", protocol.Status{State: "online"})
+	}}
+	r = NewRegistry(rec, w, func() time.Time { return time.UnixMilli(1000) })
+	v, err := r.Register(context.Background(), registration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Status != "online" || v.Origin != "api" || v.Name != "Front Door" {
+		t.Fatalf("returned view %+v", v)
+	}
+	got, _ := r.Get("API-1")
+	if got.Status != "online" || got.Origin != "api" || got.Name != "Front Door" || got.LastSeen == 0 {
+		t.Fatalf("stored view %+v", got)
+	}
+	n := 0
+	for _, e := range rec.names() {
+		if e == "device.provisioned" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("provisioned events = %d in %v", n, rec.names())
+	}
+}
+
+// ctxWriter fails like pgx would when handed a cancelled context.
+type ctxWriter struct{ nopWriter }
+
+func (ctxWriter) Insert(ctx context.Context, _ store.Device) error { return ctx.Err() }
+
+func TestRegisterSurvivesCancelledRequestContext(t *testing.T) {
+	r := NewRegistry(&recorder{}, ctxWriter{}, func() time.Time { return time.UnixMilli(1000) })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := r.Register(ctx, registration); err != nil {
+		t.Fatalf("register with cancelled ctx: %v", err)
+	}
+	if _, ok := r.Get("API-1"); !ok {
+		t.Fatal("device missing from registry")
 	}
 }

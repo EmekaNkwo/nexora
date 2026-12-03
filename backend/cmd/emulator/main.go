@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -26,6 +28,9 @@ type options struct {
 	broker      string
 	connectRate int
 	control     string
+	// backend is the backend base URL used to restore provisioned devices;
+	// empty disables restore.
+	backend string
 
 	allowedOrigins []string
 }
@@ -39,6 +44,7 @@ func parseOptions(args []string) (options, error) {
 	fs.StringVar(&o.broker, "broker", "mqtt://127.0.0.1:1883", "MQTT broker URL")
 	fs.IntVar(&o.connectRate, "connect-rate", 200, "device connections started per second")
 	fs.StringVar(&o.control, "control", "127.0.0.1:8090", "fault-injection API listen address")
+	fs.StringVar(&o.backend, "backend", "", "backend base URL (e.g. http://nexora:8080); when set, devices registered through its API are powered on at start")
 	origins := fs.String("allowed-origins", "http://localhost:3000", "comma-separated browser origins allowed to call the control API")
 	if err := fs.Parse(args); err != nil {
 		return o, err
@@ -48,6 +54,11 @@ func parseOptions(args []string) (options, error) {
 		return o, err
 	}
 	o.allowedOrigins = parsed
+	backend, err := parseBackendURL(o.backend)
+	if err != nil {
+		return o, err
+	}
+	o.backend = backend
 	switch {
 	case o.devices < 1:
 		return o, fmt.Errorf("--devices must be at least 1, got %d", o.devices)
@@ -59,6 +70,23 @@ func parseOptions(args []string) (options, error) {
 		return o, fmt.Errorf("--connect-rate must be 1-1000000, got %d", o.connectRate)
 	}
 	return o, nil
+}
+
+// parseBackendURL validates --backend and strips any trailing slash. Empty is
+// allowed and means no restore.
+func parseBackendURL(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		shown := "(unparseable)"
+		if err == nil {
+			shown = u.Redacted()
+		}
+		return "", fmt.Errorf("--backend must be an http(s) URL with a host, got %s", shown)
+	}
+	return strings.TrimRight(raw, "/"), nil
 }
 
 func main() {
@@ -87,9 +115,12 @@ func run(opts options) error {
 	defer stop()
 
 	faults := emulator.NewFaults()
+	var wg sync.WaitGroup
+	cfg := emulator.ClientConfig{BrokerURL: opts.broker, Interval: opts.interval}
+	runner := emulator.NewRunner(ctx, &wg, cfg, faults, uint32(opts.seed)) //nolint:gosec // G115: parseOptions rejects seeds above 1<<32-1
 	srv := &http.Server{
 		Addr:              opts.control,
-		Handler:           emulator.ControlHandler(faults, opts.allowedOrigins),
+		Handler:           emulator.ControlHandlerWithRunner(faults, opts.allowedOrigins, runner),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	serverErr := make(chan error, 1)
@@ -101,10 +132,21 @@ func run(opts options) error {
 	slog.Info("control api listening", "addr", opts.control)
 
 	fleet := emulator.NewFleet(uint32(opts.seed), opts.devices) //nolint:gosec // G115: parseFlags rejects seeds above 1<<32-1
-	cfg := emulator.ClientConfig{BrokerURL: opts.broker, Interval: opts.interval}
-	var wg sync.WaitGroup
-	startFleet(ctx, fleet, cfg, faults, opts.connectRate, &wg)
+	for _, d := range fleet {
+		runner.Reserve(d.ID)
+	}
+	startFleet(ctx, fleet, runner, opts.connectRate, &wg)
 	slog.Info("fleet started", "devices", len(fleet), "broker", opts.broker)
+
+	if opts.backend != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := emulator.Restore(ctx, runner, emulator.RestoreConfig{BackendURL: opts.backend}); err != nil && ctx.Err() == nil {
+				slog.Error("restoring provisioned devices failed", "err", err)
+			}
+		}()
+	}
 
 	var runErr error
 	select {
@@ -114,18 +156,18 @@ func run(opts options) error {
 	}
 
 	slog.Info("shutting down")
-	wg.Wait()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		slog.Warn("control api shutdown", "err", err)
 	}
+	wg.Wait()
 	return runErr
 }
 
-// startFleet launches one goroutine per device, paced by a ticker so a large
+// startFleet starts every device on the runner, paced by a ticker so a large
 // fleet does not open every connection at once.
-func startFleet(ctx context.Context, fleet []*emulator.Device, cfg emulator.ClientConfig, faults *emulator.Faults, perSecond int, wg *sync.WaitGroup) {
+func startFleet(ctx context.Context, fleet []*emulator.Device, runner *emulator.Runner, perSecond int, wg *sync.WaitGroup) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -137,13 +179,9 @@ func startFleet(ctx context.Context, fleet []*emulator.Device, cfg emulator.Clie
 				return
 			case <-ticker.C:
 			}
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				if err := emulator.RunDevice(ctx, d, cfg, faults); err != nil {
-					slog.Error("device stopped", "device", d.ID, "err", err)
-				}
-			}()
+			if err := runner.Start(d); err != nil {
+				slog.Error("fleet device not started", "device", d.ID, "err", err)
+			}
 		}
 	}()
 }

@@ -350,6 +350,8 @@ export interface ProvisionRequest {
   readonly groupId: string;
   readonly firmwareVersion: string;
   readonly location: DeviceLocation;
+  /** Emulator site id; backend mode passes it to the power-on call. */
+  readonly siteId?: string;
 }
 
 export type ProvisionStage =

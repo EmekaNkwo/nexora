@@ -1,7 +1,8 @@
 "use client";
 
 import { Check, CircleAlert, Loader2, Plus } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -18,6 +19,8 @@ import { useLogicalGroups } from "@/hooks/useGroups";
 import { PROVISION_STAGE_LABELS } from "@/services/provisioning/provisioningService";
 import { SITES } from "@/services/simulator/locations";
 import { provisionDevice, validateProvisionRequest } from "@/services/platform/platform";
+import { FORM_LEVEL_FIELD } from "@/services/provisioning/backendProvisioning";
+import { isBackendMode } from "@/services/websocket/transport";
 import { useDeviceStore } from "@/stores/deviceStore";
 import { DEVICE_TYPES, DEVICE_TYPE_DESCRIPTORS, PROVISION_STAGES } from "@/types/device";
 import type { DeviceType, ProvisionRequest } from "@/types/device";
@@ -45,6 +48,9 @@ interface FormState {
   readonly firmwareVersion: string;
   readonly siteId: string;
 }
+
+/** The backend does not store groups yet, so the field is hidden there. */
+const SHOW_GROUP = !isBackendMode();
 
 export function ProvisionDeviceDialog() {
   const groups = useLogicalGroups();
@@ -99,6 +105,7 @@ export function ProvisionDeviceDialog() {
       model: form.model,
       groupId: form.groupId,
       firmwareVersion: form.firmwareVersion,
+      siteId: site.id,
       location: {
         lat: site.lat,
         lng: site.lng,
@@ -109,6 +116,61 @@ export function ProvisionDeviceDialog() {
     };
   };
 
+  // Watches the submitted job. Success ends the flow: confirm with a toast and
+  // close, so the operator is back on the list where the new device appears.
+  // A failure keeps the dialog open with the error and a retry.
+  const currentAttempt = useRef<symbol | null>(null);
+  const stopWatching = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopWatching.current?.(), []);
+
+  const watchJob = (id: string): void => {
+    stopWatching.current?.();
+    const unsubscribe = useDeviceStore.subscribe((state) => {
+      const stage = state.provisionJobs.find((job) => job.request.id === id)?.stage;
+      if (stage === "failed") {
+        unsubscribe();
+        stopWatching.current = null;
+      } else if (stage === "online") {
+        unsubscribe();
+        stopWatching.current = null;
+        toast.success("Device provisioned", {
+          description: `${id} is online and reporting telemetry.`,
+        });
+        closeAndReset(false);
+      }
+    });
+    stopWatching.current = unsubscribe;
+  };
+
+  // Starts the flow. A registration rejection (backend 400/409) comes back as
+  // `ok: false` with the field to mark, so the operator returns to the form.
+  const start = (request: ProvisionRequest): void => {
+    setErrors({});
+    setSubmittedId(request.id);
+    watchJob(request.id);
+    // A result from an attempt the operator has since closed or replaced is
+    // dropped, so it cannot put errors on a fresh form.
+    const token = Symbol(request.id);
+    currentAttempt.current = token;
+    provisionDevice(request)
+      .then((outcome) => {
+        if (currentAttempt.current !== token || outcome.kind !== "formError") return;
+        stopWatching.current?.();
+        stopWatching.current = null;
+        setSubmittedId(null);
+        setErrors({ [outcome.field]: outcome.message });
+      })
+      .catch((error: unknown) => {
+        if (currentAttempt.current !== token) return;
+        stopWatching.current?.();
+        stopWatching.current = null;
+        setSubmittedId(null);
+        setErrors({
+          [FORM_LEVEL_FIELD]: error instanceof Error ? error.message : "Provisioning failed",
+        });
+      });
+  };
+
   const submit = (): void => {
     const request = buildRequest();
     const result = validateProvisionRequest(request);
@@ -116,9 +178,14 @@ export function ProvisionDeviceDialog() {
       setErrors(result.errors);
       return;
     }
-    setErrors({});
-    setSubmittedId(request.id);
-    provisionDevice(request);
+    start(request);
+  };
+
+  // Backend mode retries the same device (registration is skipped once it
+  // succeeded); the simulator returns to an empty form as before.
+  const retry = (): void => {
+    if (isBackendMode() && activeJob) start(activeJob.request);
+    else reset();
   };
 
   const reset = (): void => {
@@ -127,10 +194,14 @@ export function ProvisionDeviceDialog() {
     setForm((current) => ({ ...current, id: "", name: "" }));
   };
 
-  const closeAndReset = (next: boolean): void => {
+  function closeAndReset(next: boolean): void {
     setOpen(next);
-    if (!next) reset();
-  };
+    if (next) return;
+    stopWatching.current?.();
+    stopWatching.current = null;
+    currentAttempt.current = null;
+    reset();
+  }
 
   const stageIndex = activeJob
     ? PROVISION_STAGES.indexOf(activeJob.stage === "failed" ? "authenticating" : activeJob.stage)
@@ -205,7 +276,7 @@ export function ProvisionDeviceDialog() {
                   Done
                 </Button>
               ) : activeJob.stage === "failed" ? (
-                <Button size="sm" variant="outline" onClick={reset}>
+                <Button size="sm" variant="outline" onClick={retry}>
                   Try again
                 </Button>
               ) : null}
@@ -263,13 +334,15 @@ export function ProvisionDeviceDialog() {
               options={SITES.map((site) => ({ value: site.id, label: site.name }))}
             />
 
-            <SelectField
-              label="Group"
-              error={errors.groupId}
-              value={form.groupId}
-              onChange={(value) => update("groupId", value)}
-              options={groups.map((group) => ({ value: group.id, label: group.name }))}
-            />
+            {SHOW_GROUP ? (
+              <SelectField
+                label="Group"
+                error={errors.groupId}
+                value={form.groupId}
+                onChange={(value) => update("groupId", value)}
+                options={groups.map((group) => ({ value: group.id, label: group.name }))}
+              />
+            ) : null}
 
             <SelectField
               label="Firmware"
@@ -283,6 +356,15 @@ export function ProvisionDeviceDialog() {
                 meta: version.channel,
               }))}
             />
+
+            {errors[FORM_LEVEL_FIELD] ? (
+              <p
+                role="alert"
+                className="rounded-md border border-status-critical/40 bg-status-critical/10 px-2.5 py-2 text-xs text-status-critical sm:col-span-2"
+              >
+                {errors[FORM_LEVEL_FIELD]}
+              </p>
+            ) : null}
 
             <DialogFooter className="sm:col-span-2">
               <Button

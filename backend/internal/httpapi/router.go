@@ -11,10 +11,11 @@ import (
 	"github.com/EmekaNkwo/nexora/backend/pkg/protocol"
 )
 
-// Devices is the read-side of the device registry.
+// Devices is the device registry as the API uses it.
 type Devices interface {
 	List() []device.View
 	Get(id string) (device.View, bool)
+	Register(ctx context.Context, reg device.Registration) (device.View, error)
 }
 
 // History returns downsampled telemetry buckets.
@@ -52,6 +53,7 @@ func NewRouter(d Deps) http.Handler {
 	a := &api{d}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/devices", a.listDevices)
+	mux.HandleFunc("POST /api/v1/devices", a.registerDevice)
 	mux.HandleFunc("GET /api/v1/devices/{id}", a.getDevice)
 	mux.HandleFunc("GET /api/v1/devices/{id}/telemetry", a.deviceTelemetry)
 	mux.HandleFunc("GET /healthz", a.healthz)

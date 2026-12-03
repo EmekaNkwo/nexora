@@ -7,6 +7,7 @@ import { DevModePanel } from "@/components/shell/DevModePanel";
 import { SimulatorPanel } from "@/components/simulator/SimulatorPanel";
 import { Sidebar } from "@/components/shell/Sidebar";
 import { TopBar } from "@/components/shell/TopBar";
+import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   useKeyboardShortcuts,
@@ -103,6 +104,7 @@ export function AppShell({ children }: { readonly children: ReactNode }) {
       <CommandPalette />
       <SimulatorPanel />
       <DevModePanel />
+      <Toaster />
     </TooltipProvider>
   );
 }

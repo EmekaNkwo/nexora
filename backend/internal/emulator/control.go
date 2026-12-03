@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"mime"
 	"net/http"
 	"time"
@@ -28,7 +29,20 @@ const (
 // preflight from browsers so other sites cannot fire faults with a plain form
 // post. Browsers may call the API only from allowedOrigins (exact match).
 func ControlHandler(f *Faults, allowedOrigins []string) http.Handler {
+	return ControlHandlerWithRunner(f, allowedOrigins, nil)
+}
+
+// ControlHandlerWithRunner is ControlHandler plus, when rn is non-nil,
+//
+//	POST /devices   {id,type,model,firmwareVersion,siteId}  power on a device
+//
+// which answers 201 {"id":...}, 400 for invalid input and 409 when a device
+// with that id is already running. It shares the CORS and JSON-only rules.
+func ControlHandlerWithRunner(f *Faults, allowedOrigins []string, rn *Runner) http.Handler {
 	mux := http.NewServeMux()
+	if rn != nil {
+		mux.HandleFunc("POST /devices", powerOnHandler(rn))
+	}
 	mux.HandleFunc("POST /faults/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := deviceIDParam(w, r)
 		if !ok {
@@ -72,6 +86,31 @@ func ControlHandler(f *Faults, allowedOrigins []string) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	return withCORS(requireJSON(mux), allowedOrigins)
+}
+
+func powerOnHandler(rn *Runner) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req PowerOnRequest
+		if err := decodeBody(w, r, &req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		switch err := rn.PowerOn(req); {
+		case err == nil:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			if err := json.NewEncoder(w).Encode(map[string]string{"id": req.ID}); err != nil {
+				slog.Debug("write power-on response", "err", err)
+			}
+		case errors.Is(err, ErrAlreadyRunning):
+			http.Error(w, "device "+req.ID+" is already running", http.StatusConflict)
+		case errors.Is(err, ErrInvalidProvision):
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		default:
+			slog.Error("power on device", "device", req.ID, "err", err)
+			http.Error(w, "emulator unavailable", http.StatusServiceUnavailable)
+		}
+	}
 }
 
 // withCORS answers preflights and tags responses for exactly-matching origins.

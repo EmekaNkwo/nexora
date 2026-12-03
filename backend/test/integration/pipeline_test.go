@@ -193,6 +193,7 @@ func primaryMetric(t *testing.T, d *emulator.Device) string {
 // stack is the running system under test.
 type stack struct {
 	base   string
+	broker string
 	dsn    string
 	faults *emulator.Faults
 	fleet  []*emulator.Device
@@ -280,7 +281,7 @@ func startStack(t *testing.T) *stack {
 			deviceErrs <- emulator.RunDevice(devCtx, d, emulator.ClientConfig{BrokerURL: broker, Interval: 200 * time.Millisecond}, faults)
 		}()
 	}
-	return &stack{base: base, dsn: dsn, faults: faults, fleet: fleet, feed: feed}
+	return &stack{base: base, broker: broker, dsn: dsn, faults: faults, fleet: fleet, feed: feed}
 }
 
 func waitOrLog(t *testing.T, what string, done <-chan struct{}) {
