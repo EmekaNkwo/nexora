@@ -89,6 +89,9 @@ func TestAppServesLoadedDevicesAndShutsDownCleanly(t *testing.T) {
 	}
 	waitStatus(t, base+"/metrics", http.StatusOK, time.Second)
 
+	// Drop pooled and speculatively dialled client connections: the server treats a connection
+	// that never sent a request as active for 5 s, which under load eats the whole http shutdown slice.
+	http.DefaultClient.CloseIdleConnections()
 	cancel()
 	select {
 	case err := <-runErr:
