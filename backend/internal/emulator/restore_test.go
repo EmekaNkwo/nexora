@@ -79,10 +79,10 @@ func TestRestorePagesThroughCursor(t *testing.T) {
 			t.Errorf("path %s", r.URL.Path)
 		}
 		if r.URL.Query().Get("cursor") == "" {
-			fmt.Fprint(w, page([]map[string]any{restoreDevice("A-1", siteName)}, "c2"))
+			_, _ = fmt.Fprint(w, page([]map[string]any{restoreDevice("A-1", siteName)}, "c2"))
 			return
 		}
-		fmt.Fprint(w, page([]map[string]any{restoreDevice("A-2", siteName)}, nil))
+		_, _ = fmt.Fprint(w, page([]map[string]any{restoreDevice("A-2", siteName)}, nil))
 	}))
 	defer srv.Close()
 	rn, started := restoreRunner(t)
@@ -101,7 +101,7 @@ func TestRestorePagesThroughCursor(t *testing.T) {
 
 func TestRestoreSkipsUnknownSiteAndRunning(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, page([]map[string]any{
+		_, _ = fmt.Fprint(w, page([]map[string]any{
 			restoreDevice("A-1", "Atlantis"),
 			restoreDevice("A-2", siteName),
 			restoreDevice("A-3", siteName),
@@ -129,7 +129,7 @@ func TestRestoreSkipsUnknownSiteAndRunning(t *testing.T) {
 
 func TestRestoreRetriesOn5xxAndNetworkError(t *testing.T) {
 	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		switch calls.Add(1) {
 		case 1:
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -138,7 +138,7 @@ func TestRestoreRetriesOn5xxAndNetworkError(t *testing.T) {
 			conn, _, _ := hj.Hijack()
 			_ = conn.Close() // network error
 		default:
-			fmt.Fprint(w, page([]map[string]any{restoreDevice("A-1", siteName)}, nil))
+			_, _ = fmt.Fprint(w, page([]map[string]any{restoreDevice("A-1", siteName)}, nil))
 		}
 	}))
 	defer srv.Close()
@@ -187,7 +187,7 @@ func TestRestoreRejectsOversizedAndMalformed(t *testing.T) {
 		"error env": `{"data":null,"error":{"code":"x","message":"boom"},"meta":{}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) }))
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, body) }))
 			defer srv.Close()
 			rn, started := restoreRunner(t)
 			if err := Restore(context.Background(), rn, fastCfg(srv.URL)); err == nil {
@@ -202,7 +202,7 @@ func TestRestoreRejectsOversizedAndMalformed(t *testing.T) {
 
 func TestRestoreNeverDisplacesFleetDevice(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, page([]map[string]any{restoreDevice("LAG-1000", siteName), restoreDevice("A-2", siteName)}, nil))
+		_, _ = fmt.Fprint(w, page([]map[string]any{restoreDevice("LAG-1000", siteName), restoreDevice("A-2", siteName)}, nil))
 	}))
 	defer srv.Close()
 	rn, started := restoreRunner(t)
@@ -260,7 +260,7 @@ func (s stubDevices) Register(context.Context, device.Registration) (device.View
 
 func TestRestoreRepeatedCursorFails(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, page(nil, "same"))
+		_, _ = fmt.Fprint(w, page(nil, "same"))
 	}))
 	defer srv.Close()
 	rn, _ := restoreRunner(t)

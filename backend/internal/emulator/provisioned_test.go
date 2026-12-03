@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"reflect"
 	"sync"
@@ -107,7 +108,7 @@ func TestRunnerDetectsDuplicates(t *testing.T) {
 	if !rn.Running("LAG-7000") {
 		t.Fatal("not running")
 	}
-	if err := rn.Start(d); err != ErrAlreadyRunning {
+	if err := rn.Start(d); !errors.Is(err, ErrAlreadyRunning) {
 		t.Fatalf("got %v, want ErrAlreadyRunning", err)
 	}
 }
