@@ -1,7 +1,8 @@
 "use client";
 
 import { Check, CircleAlert, Loader2, Plus } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -109,6 +110,31 @@ export function ProvisionDeviceDialog() {
     };
   };
 
+  // Watches the submitted job. Success ends the flow: confirm with a toast and
+  // close, so the operator is back on the list where the new device appears.
+  // A failure keeps the dialog open with the error and a retry.
+  const stopWatching = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopWatching.current?.(), []);
+
+  const watchJob = (id: string): void => {
+    stopWatching.current?.();
+    const unsubscribe = useDeviceStore.subscribe((state) => {
+      const stage = state.provisionJobs.find((job) => job.request.id === id)?.stage;
+      if (stage === "failed") {
+        unsubscribe();
+        stopWatching.current = null;
+      } else if (stage === "online") {
+        unsubscribe();
+        stopWatching.current = null;
+        toast.success("Device provisioned", {
+          description: `${id} is online and reporting telemetry.`,
+        });
+        closeAndReset(false);
+      }
+    });
+    stopWatching.current = unsubscribe;
+  };
+
   const submit = (): void => {
     const request = buildRequest();
     const result = validateProvisionRequest(request);
@@ -118,6 +144,7 @@ export function ProvisionDeviceDialog() {
     }
     setErrors({});
     setSubmittedId(request.id);
+    watchJob(request.id);
     provisionDevice(request);
   };
 
@@ -127,10 +154,13 @@ export function ProvisionDeviceDialog() {
     setForm((current) => ({ ...current, id: "", name: "" }));
   };
 
-  const closeAndReset = (next: boolean): void => {
+  function closeAndReset(next: boolean): void {
     setOpen(next);
-    if (!next) reset();
-  };
+    if (next) return;
+    stopWatching.current?.();
+    stopWatching.current = null;
+    reset();
+  }
 
   const stageIndex = activeJob
     ? PROVISION_STAGES.indexOf(activeJob.stage === "failed" ? "authenticating" : activeJob.stage)
