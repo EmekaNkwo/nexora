@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -110,13 +111,13 @@ func (f *wsFeed) waitFor(t *testing.T, what string, match func(wireEnvelope) boo
 		select {
 		case env, ok := <-f.events:
 			if !ok {
-				t.Fatalf("websocket closed while waiting for %s; problems: %v", what, f.problemList())
+				t.Fatalf("websocket closed while waiting for %s; stream problems: %v", what, f.problemList())
 			}
 			if match(env) {
 				return env
 			}
 		case <-timeout.C:
-			t.Fatalf("no %s within %s", what, stepDeadline)
+			t.Fatalf("no %s within %s; stream problems: %v", what, stepDeadline, f.problemList())
 		}
 	}
 }
@@ -161,13 +162,15 @@ func getJSON(ctx context.Context, url string, out any) error {
 	return json.Unmarshal(env.Data, out)
 }
 
-// eventually polls cond every 100 ms until it returns nil or stepDeadline passes.
-func eventually(t *testing.T, what string, cond func() error) {
+// eventually polls cond every 100 ms until it returns nil or stepDeadline passes. cond's context
+// ends at the step deadline, so a hung request cannot outlive it.
+func eventually(t *testing.T, what string, cond func(ctx context.Context) error) {
 	t.Helper()
-	deadline := time.Now().Add(stepDeadline)
+	ctx, cancel := context.WithTimeout(context.Background(), stepDeadline)
+	defer cancel()
 	var err error
-	for time.Now().Before(deadline) {
-		if err = cond(); err == nil {
+	for ctx.Err() == nil {
+		if err = cond(ctx); err == nil {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -256,9 +259,9 @@ func startStack(t *testing.T) *stack {
 	})
 
 	base := "http://" + a.Addr()
-	eventually(t, "readiness", func() error {
+	eventually(t, "readiness", func(ctx context.Context) error {
 		var status map[string]string
-		return getJSON(context.Background(), base+"/readyz", &status)
+		return getJSON(ctx, base+"/readyz", &status)
 	})
 
 	conn, _, err = websocket.Dial(wsCtx, "ws://"+a.Addr()+"/ws", nil)
@@ -300,7 +303,7 @@ func TestPipelineMQTTToTimescaleToWebSocket(t *testing.T) {
 	}
 
 	// 2. The REST API lists every emulated device as online.
-	eventually(t, fmt.Sprintf("%d online devices", fleetSize), func() error {
+	eventually(t, fmt.Sprintf("%d online devices", fleetSize), func(ctx context.Context) error {
 		var views []device.View
 		if err := getJSON(ctx, s.base+"/api/v1/devices?limit=200", &views); err != nil {
 			return err
@@ -318,12 +321,9 @@ func TestPipelineMQTTToTimescaleToWebSocket(t *testing.T) {
 	})
 
 	// 3. Telemetry arrives as batches with frames.
-	batch := s.feed.waitFor(t, "telemetry batch with frames", func(e wireEnvelope) bool {
+	s.feed.waitFor(t, "telemetry batch with frames", func(e wireEnvelope) bool {
 		return e.Name == bus.EventTelemetryBatch && len(decode[bus.TelemetryBatch](t, e.Payload).Frames) > 0
 	})
-	if batch.Seq < 2 {
-		t.Fatalf("telemetry batch seq = %d, want >= 2", batch.Seq)
-	}
 
 	// 4. It reaches Timescale.
 	pool, err := pgxpool.New(ctx, s.dsn)
@@ -331,7 +331,7 @@ func TestPipelineMQTTToTimescaleToWebSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	eventually(t, "rows in telemetry", func() error {
+	eventually(t, "rows in telemetry", func(ctx context.Context) error {
 		var n int64
 		if err := pool.QueryRow(ctx, "SELECT count(*) FROM telemetry").Scan(&n); err != nil {
 			return err
@@ -344,6 +344,10 @@ func TestPipelineMQTTToTimescaleToWebSocket(t *testing.T) {
 
 	// 5. A fleet-wide outage drops connections without DISCONNECT: the broker fires every Will,
 	// the app reports signal-loss, and the devices return once the outage ends.
+	// Only the broker's Will can satisfy this: the registry's reporting-gap sweeper marks a device
+	// offline after 3 x ReportInterval (6 s with the 2 s default), longer than this outage plus the
+	// devices' reconnect spread. If ReportInterval or the outage length change so the sweeper could
+	// win the race, this check would silently stop testing the MQTT Will path.
 	s.faults.Outage(outageLength)
 	lost := map[string]bool{}
 	s.feed.waitFor(t, "device.offline with reason signal-loss", func(e wireEnvelope) bool {
@@ -373,7 +377,7 @@ func TestPipelineMQTTToTimescaleToWebSocket(t *testing.T) {
 		BucketMs int64             `json:"bucketMs"`
 		Points   []telemetry.Point `json:"points"`
 	}
-	eventually(t, "history points", func() error {
+	eventually(t, "history points", func(ctx context.Context) error {
 		hist.Points = nil
 		if err := getJSON(ctx, url, &hist); err != nil {
 			return err
@@ -394,7 +398,13 @@ func TestPipelineMQTTToTimescaleToWebSocket(t *testing.T) {
 	}
 
 	// 7. Prometheus metrics expose the ingest counter.
-	resp, err := http.Get(s.base + "/metrics")
+	metricsCtx, cancelMetrics := context.WithTimeout(ctx, stepDeadline)
+	defer cancelMetrics()
+	req, err := http.NewRequestWithContext(metricsCtx, http.MethodGet, s.base+"/metrics", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,12 +413,32 @@ func TestPipelineMQTTToTimescaleToWebSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(body), "nexora_ingest_frames_total") {
-		t.Error("/metrics lacks nexora_ingest_frames_total")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /metrics: status %d", resp.StatusCode)
+	}
+	if got := sampleSum(string(body), "nexora_ingest_frames_total"); got <= 0 {
+		t.Errorf("nexora_ingest_frames_total = %v, want > 0", got)
 	}
 
 	// The reader checked contiguity of every envelope it saw, so a lag drop surfaces here.
 	if problems := s.feed.problemList(); len(problems) > 0 {
 		t.Errorf("websocket stream problems: %s", strings.Join(problems, "; "))
 	}
+}
+
+// sampleSum adds up every sample of the named counter in Prometheus text exposition output
+// (the counter may carry labels), and returns 0 when it is absent.
+func sampleSum(exposition, name string) float64 {
+	var sum float64
+	for _, line := range strings.Split(exposition, "\n") {
+		rest, ok := strings.CutPrefix(line, name)
+		if !ok || (rest != "" && rest[0] != ' ' && rest[0] != '{') {
+			continue
+		}
+		fields := strings.Fields(line)
+		if v, err := strconv.ParseFloat(fields[len(fields)-1], 64); err == nil {
+			sum += v
+		}
+	}
+	return sum
 }

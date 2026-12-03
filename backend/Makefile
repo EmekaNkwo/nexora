@@ -1,8 +1,10 @@
-.PHONY: test lint cover dev migrate
+.PHONY: test test-integration lint cover dev migrate
 test:
-	go test -race ./...
+	go test -race -p 2 ./...
+test-integration:
+	go test -race -p 2 -v -timeout 5m ./test/integration/...
 cover:
-	go test -race -coverprofile=cover.out ./internal/... ./pkg/... && go tool cover -func=cover.out | tail -1
+	go test -race -p 2 -coverprofile=cover.out ./internal/... ./pkg/... && go tool cover -func=cover.out | tail -1
 lint:
 	go vet ./... && (command -v golangci-lint >/dev/null && golangci-lint run || echo "golangci-lint not installed; CI runs it")
 dev:
