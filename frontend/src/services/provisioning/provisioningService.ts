@@ -14,6 +14,8 @@ export interface ProvisioningServiceOptions {
   /** Rejects duplicate device ids before the flow starts. */
   readonly deviceExists: (deviceId: string) => boolean;
   readonly failureChance?: number;
+  /** Backend mode has no groups yet, so the group is not required there. */
+  readonly requireGroup?: boolean;
 }
 
 export interface ValidationResult {
@@ -67,7 +69,7 @@ export class ProvisioningService {
     }
     if (!request.type) errors.type = "Select a device type";
     if (!request.model) errors.model = "Select a model";
-    if (!request.groupId) errors.groupId = "Select a group";
+    if ((this.options.requireGroup ?? true) && !request.groupId) errors.groupId = "Select a group";
     if (!request.firmwareVersion) errors.firmwareVersion = "Select a firmware version";
     if (!request.location?.site) errors.location = "Select a deployment site";
 

@@ -4,6 +4,11 @@ import { eventBus } from "@/services/events/eventBus";
 import { FirmwareService } from "@/services/firmware/firmwareService";
 import { ActivityFeedBridge } from "@/services/platform/activityFeed";
 import { IngestionPipeline } from "@/services/platform/ingestion";
+import {
+  BackendProvisionDriver,
+  type ProvisionOutcome,
+} from "@/services/provisioning/backendProvisionDriver";
+import { powerOnDevice, registerDevice } from "@/services/provisioning/backendProvisioning";
 import { ProvisioningService } from "@/services/provisioning/provisioningService";
 import { RuleEngine, type RuleActionExecutor } from "@/services/rules/ruleEngine";
 import { simulationEngine } from "@/services/simulator/simulationEngine";
@@ -84,6 +89,7 @@ export interface Platform {
   readonly commandService: CommandService;
   readonly firmwareService: FirmwareService;
   readonly provisioningService: ProvisioningService;
+  readonly backendProvisioning: BackendProvisionDriver;
   readonly ingestion: IngestionPipeline;
   readonly activityBridge: ActivityFeedBridge;
 }
@@ -211,6 +217,13 @@ function buildPlatform(): Platform {
       simulationEngine.registerDevice(device, state);
     },
     deviceExists: (deviceId) => useDeviceStore.getState().devices.has(deviceId),
+    requireGroup: !isBackendMode(),
+  });
+
+  const backendProvisioning = new BackendProvisionDriver({
+    register: (request) => registerDevice(request),
+    powerOn: (request) => powerOnDevice(request),
+    onJobUpdate: (job) => useDeviceStore.getState().upsertProvisionJob(job),
   });
 
   const ingestion = new IngestionPipeline({
@@ -238,6 +251,7 @@ function buildPlatform(): Platform {
     commandService,
     firmwareService,
     provisioningService,
+    backendProvisioning,
     ingestion,
     activityBridge,
   };
@@ -274,6 +288,16 @@ export function startPlatform(): void {
       useDeviceStore.getState().setFleet(devices.map((view) => fromBackendView(view, now)));
     }),
   );
+
+  // The backend announces an API-registered device with `device.provisioned`.
+  // The simulator adds its own devices directly, so only backend mode listens.
+  if (isBackendMode()) {
+    disposers.push(
+      eventBus.on("device.provisioned", ({ device }) => {
+        useDeviceStore.getState().upsertDevice(device);
+      }),
+    );
+  }
 
   // Buffered store writes. Telemetry arrives far faster than React should
   // re-render, so patches accumulate here and commit on an interval.
@@ -500,8 +524,17 @@ export function cancelFirmwareRollout(rolloutId: string): void {
   getPlatform().firmwareService.cancelRollout(rolloutId);
 }
 
-export function provisionDevice(request: ProvisionRequest): void {
-  getPlatform().provisioningService.provision(request);
+/**
+ * Starts provisioning. In backend mode the promise settles when the flow ends:
+ * `ok: false` carries the form field the backend rejected (a 400 or 409 on
+ * registration); any other failure is reported through the job. Simulator mode
+ * is fire-and-forget and resolves immediately.
+ */
+export async function provisionDevice(request: ProvisionRequest): Promise<ProvisionOutcome> {
+  const services = getPlatform();
+  if (isBackendMode()) return services.backendProvisioning.provision(request);
+  services.provisioningService.provision(request);
+  return { ok: true };
 }
 
 export function validateProvisionRequest(
