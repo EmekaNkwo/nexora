@@ -27,8 +27,9 @@ import (
 )
 
 const (
-	shutdownTimeout   = 15 * time.Second
-	readHeaderTimeout = 5 * time.Second
+	shutdownTimeout = 15 * time.Second
+	// readHeaderTimeout also reaps connections that are dialled but never send a request.
+	readHeaderTimeout = 2 * time.Second
 
 	// Budgets held back for the stages after http/hub/mqtt, so a slow client or broker cannot
 	// starve them: the batcher's final flush (5 s in telemetry) plus slack, and registry.Wait.
@@ -53,6 +54,7 @@ type App struct {
 	server   *http.Server
 	listener net.Listener
 	sub      atomic.Pointer[ingest.Subscription]
+	conns    *connTracker
 }
 
 // NewApp connects to the database, migrates the schema, warm-starts the device registry and
@@ -94,7 +96,7 @@ func NewApp(ctx context.Context, cfg config.Config, reg *prometheus.Registry) (a
 	metrics.RegisterBatcher(reg, batcher.Stats)
 	metrics.RegisterHub(reg, hub.ClientCount)
 
-	a := &App{cfg: cfg, pool: pool, registry: registry, batcher: batcher, handler: handler, hub: hub}
+	a := &App{cfg: cfg, pool: pool, registry: registry, batcher: batcher, handler: handler, hub: hub, conns: newConnTracker()}
 	a.server = &http.Server{
 		Handler: httpapi.NewRouter(httpapi.Deps{
 			Devices:        registry,
@@ -105,6 +107,7 @@ func NewApp(ctx context.Context, cfg config.Config, reg *prometheus.Registry) (a
 			Now:            time.Now,
 			AllowedOrigins: cfg.AllowedOrigins,
 		}),
+		ConnState:         a.conns.track,
 		ReadHeaderTimeout: readHeaderTimeout, // no other timeouts: they would kill WebSocket streams
 	}
 	a.listener, err = net.Listen("tcp", cfg.HTTPAddr)
@@ -257,7 +260,7 @@ func (a *App) shutdown(ctx context.Context, r *running) error {
 		defer cancel()
 		r.cancelHub()
 		hubErr := waitDone(front, r.hubDone)
-		err := errors.Join(hubErr, a.server.Shutdown(front))
+		err := errors.Join(hubErr, a.shutdownServer(front))
 		// Once Hub.Run has returned the hub accepts no new handlers; wait for close frames to be
 		// written. Skipped if Run has not finished, since Wait could then race a new handler's Add.
 		if hubErr == nil {
@@ -307,6 +310,19 @@ func (a *App) shutdown(ctx context.Context, r *running) error {
 		return nil
 	})
 	return errors.Join(errs...)
+}
+
+// shutdownServer drains the HTTP server. Shutdown also waits for connections that were dialled but
+// never sent a request (net/http counts them as active for 5 s), so when it runs out of time with
+// no request actually in flight the leftovers are idle: they are closed with a warning instead of
+// failing a routine shutdown. A request still running past the slice remains an error.
+func (a *App) shutdownServer(ctx context.Context) error {
+	err := a.server.Shutdown(ctx)
+	if errors.Is(err, context.DeadlineExceeded) && a.conns.active() == 0 {
+		slog.Warn("closing idle client connections that blocked graceful shutdown")
+		return a.server.Close()
+	}
+	return err
 }
 
 // waitDone blocks until done is closed or ctx ends.

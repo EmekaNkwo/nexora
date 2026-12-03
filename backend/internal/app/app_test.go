@@ -89,9 +89,6 @@ func TestAppServesLoadedDevicesAndShutsDownCleanly(t *testing.T) {
 	}
 	waitStatus(t, base+"/metrics", http.StatusOK, time.Second)
 
-	// Drop pooled and speculatively dialled client connections: the server treats a connection
-	// that never sent a request as active for 5 s, which under load eats the whole http shutdown slice.
-	http.DefaultClient.CloseIdleConnections()
 	cancel()
 	select {
 	case err := <-runErr:
@@ -189,4 +186,51 @@ func waitStatus(t *testing.T, url string, want int, timeout time.Duration) {
 		time.Sleep(200 * time.Millisecond)
 	}
 	t.Fatalf("GET %s: want %d within %s, last status %d", url, want, timeout, last)
+}
+
+// A connection that is dialled but never sends a request (browser preconnect, TCP probe) must not
+// make a routine shutdown fail or burn the http stage's slice.
+func TestRunShutsDownCleanlyWithSilentClientConnection(t *testing.T) {
+	dsn := storetest.StartDSN(t)
+	broker := mqtttest.Start(t)
+	cfg := config.Config{
+		DatabaseURL: dsn, MQTTURL: broker, HTTPAddr: "127.0.0.1:0",
+		AllowedOrigins: []string{"http://localhost:3000"}, LogLevel: slog.LevelInfo, ReportInterval: 2 * time.Second,
+	}
+	a, err := NewApp(context.Background(), cfg, prometheus.NewRegistry())
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	runErr := make(chan error, 1)
+	go func() { runErr <- a.Run(runCtx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-runErr:
+		case <-time.After(shutdownTimeout):
+		}
+	})
+	waitStatus(t, "http://"+a.Addr()+"/readyz", http.StatusOK, 60*time.Second)
+
+	silent, err := net.Dial("tcp", a.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	time.Sleep(200 * time.Millisecond) // let the server accept it
+
+	start := time.Now()
+	cancel()
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("Run returned %v, want nil with only a silent connection open", err)
+		}
+		if took := time.Since(start); took > 3*time.Second {
+			t.Fatalf("shutdown took %s with a silent connection, want < 3s", took)
+		}
+	case <-time.After(shutdownTimeout):
+		t.Fatal("Run did not return within 15s of cancellation")
+	}
 }
