@@ -1,7 +1,6 @@
 import { defineConfig, devices } from "playwright/test";
 
-// The backend allows only http://localhost:3000 as an origin by default, so the
-// app server (production build, which was far less flaky than `next dev` under test) and baseURL must use that exact host (not 127.0.0.1).
+// Must be exactly this origin: the backend allows only http://localhost:3000 by default.
 const APP_URL = "http://localhost:3000";
 
 export default defineConfig({
@@ -16,7 +15,8 @@ export default defineConfig({
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {
-    command: "npm run build && npm run start",
+    // CI builds in its own workflow step; locally build first so the run is self-contained.
+    command: process.env.CI ? "npm run start" : "npm run build && npm run start",
     url: APP_URL,
     reuseExistingServer: !process.env.CI,
     timeout: 180_000,
