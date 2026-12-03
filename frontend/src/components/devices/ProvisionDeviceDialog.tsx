@@ -119,6 +119,7 @@ export function ProvisionDeviceDialog() {
   // Watches the submitted job. Success ends the flow: confirm with a toast and
   // close, so the operator is back on the list where the new device appears.
   // A failure keeps the dialog open with the error and a retry.
+  const currentAttempt = useRef<symbol | null>(null);
   const stopWatching = useRef<(() => void) | null>(null);
   useEffect(() => () => stopWatching.current?.(), []);
 
@@ -147,15 +148,20 @@ export function ProvisionDeviceDialog() {
     setErrors({});
     setSubmittedId(request.id);
     watchJob(request.id);
+    // A result from an attempt the operator has since closed or replaced is
+    // dropped, so it cannot put errors on a fresh form.
+    const token = Symbol(request.id);
+    currentAttempt.current = token;
     provisionDevice(request)
       .then((outcome) => {
-        if (outcome.ok) return;
+        if (currentAttempt.current !== token || outcome.kind !== "formError") return;
         stopWatching.current?.();
         stopWatching.current = null;
         setSubmittedId(null);
         setErrors({ [outcome.field]: outcome.message });
       })
       .catch((error: unknown) => {
+        if (currentAttempt.current !== token) return;
         stopWatching.current?.();
         stopWatching.current = null;
         setSubmittedId(null);
@@ -193,6 +199,7 @@ export function ProvisionDeviceDialog() {
     if (next) return;
     stopWatching.current?.();
     stopWatching.current = null;
+    currentAttempt.current = null;
     reset();
   }
 

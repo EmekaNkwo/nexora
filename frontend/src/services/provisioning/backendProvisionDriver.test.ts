@@ -46,6 +46,7 @@ describe("BackendProvisionDriver", () => {
   let register: ReturnType<typeof vi.fn<(r: ProvisionRequest) => Promise<RegisterResult>>>;
   let powerOn: ReturnType<typeof vi.fn<(r: ProvisionRequest) => Promise<void>>>;
   let driver: BackendProvisionDriver;
+  let isOnline: ReturnType<typeof vi.fn<(id: string) => boolean>>;
 
   const stages = (): string[] => jobs.map((job) => job.stage);
   const online = (): void => bus.emit("device.online", { deviceId: "LAG-3092", at: 1 });
@@ -58,8 +59,10 @@ describe("BackendProvisionDriver", () => {
     jobs = [];
     register = vi.fn(async () => ({ kind: "ok" }) as RegisterResult);
     powerOn = vi.fn(async () => undefined);
+    isOnline = vi.fn(() => false);
     driver = new BackendProvisionDriver({
       bus,
+      isOnline,
       register,
       powerOn,
       onJobUpdate: (job) => jobs.push(job),
@@ -76,7 +79,7 @@ describe("BackendProvisionDriver", () => {
     await vi.advanceTimersByTimeAsync(0);
     online();
 
-    expect(await done).toEqual({ ok: true });
+    expect(await done).toEqual({ kind: "settled" });
     expect(stages()).toEqual([
       "registering",
       "authenticating",
@@ -95,7 +98,7 @@ describe("BackendProvisionDriver", () => {
       patch();
       online();
     });
-    expect(await driver.provision(REQUEST)).toEqual({ ok: true });
+    expect(await driver.provision(REQUEST)).toEqual({ kind: "settled" });
     expect(stages().at(-1)).toBe("online");
   });
 
@@ -103,14 +106,14 @@ describe("BackendProvisionDriver", () => {
     const done = driver.provision(REQUEST);
     await vi.advanceTimersByTimeAsync(0);
     online();
-    expect(await done).toEqual({ ok: true });
+    expect(await done).toEqual({ kind: "settled" });
     expect(stages().at(-1)).toBe("online");
   });
 
   it("fails with a clear message when configuration never arrives (20 s)", async () => {
     const done = driver.provision(REQUEST);
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(await done).toEqual({ ok: true });
+    expect(await done).toEqual({ kind: "settled" });
     const last = jobs.at(-1)!;
     expect(last.stage).toBe("failed");
     expect(last.error).toMatch(/configuration/i);
@@ -132,7 +135,7 @@ describe("BackendProvisionDriver", () => {
     register.mockResolvedValue({ kind: "exists" });
     const result = await driver.provision(REQUEST);
     expect(result).toEqual({
-      ok: false,
+      kind: "formError",
       field: "id",
       message: "LAG-3092 is already registered",
     });
@@ -143,7 +146,7 @@ describe("BackendProvisionDriver", () => {
   it("returns a form error for an invalid registration", async () => {
     register.mockResolvedValue({ kind: "invalid", field: "name", message: "name too long" });
     expect(await driver.provision(REQUEST)).toEqual({
-      ok: false,
+      kind: "formError",
       field: "name",
       message: "name too long",
     });
@@ -152,7 +155,7 @@ describe("BackendProvisionDriver", () => {
 
   it("fails the job (not a form error) when registration throws", async () => {
     register.mockRejectedValue(new Error("Could not reach the Nexora backend."));
-    expect(await driver.provision(REQUEST)).toEqual({ ok: true });
+    expect(await driver.provision(REQUEST)).toEqual({ kind: "settled" });
     expect(jobs.at(-1)).toMatchObject({
       stage: "failed",
       error: "Could not reach the Nexora backend.",
@@ -173,5 +176,42 @@ describe("BackendProvisionDriver", () => {
     expect(register).toHaveBeenCalledTimes(1);
     expect(powerOn).toHaveBeenCalledTimes(2);
     expect(stages()).toEqual(["authenticating", "configuring", "connecting", "online"]);
+  });
+
+  it("goes online without any event when the device is already online (retry after a slow power-on)", async () => {
+    isOnline.mockReturnValue(true);
+    const result = await driver.provision(REQUEST);
+    expect(result).toEqual({ kind: "settled" });
+    expect(jobs.at(-1)?.stage).toBe("online");
+    expect(bus.listenerCount()).toBe(0);
+  });
+
+  it("ignores events for other device ids", async () => {
+    const done = driver.provision(REQUEST);
+    await vi.advanceTimersByTimeAsync(0);
+    bus.emit("device.online", { deviceId: "X", at: 1 });
+    bus.emit("device.patch", { patches: [{ id: "X" }] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stages().at(-1)).toBe("configuring");
+    await vi.advanceTimersByTimeAsync(20_000);
+    await done;
+    expect(jobs.at(-1)?.stage).toBe("failed");
+  });
+
+  it("registers again when the request changed since the last registration", async () => {
+    powerOn.mockRejectedValueOnce(new Error("down"));
+    await driver.provision(REQUEST);
+    const second = driver.provision({ ...REQUEST, name: "Renamed device" });
+    await vi.advanceTimersByTimeAsync(0);
+    online();
+    await second;
+    expect(register).toHaveBeenCalledTimes(2);
+  });
+
+  it("forgets the registration once the device is online", async () => {
+    isOnline.mockReturnValue(true);
+    await driver.provision(REQUEST);
+    await driver.provision(REQUEST);
+    expect(register).toHaveBeenCalledTimes(2);
   });
 });

@@ -20,15 +20,21 @@ export function provisionStageFor(event: ProvisionEvent, id: string): ProvisionS
   return event.payload.patches.some((patch) => patch.id === id) ? "connecting" : null;
 }
 
-/** Outcome handed back to the dialog. A failure with a field is a form error. */
+/**
+ * Outcome handed back to the dialog. `settled` means the flow ended and the
+ * job carries the result (online or failed); `formError` means registration
+ * was rejected and the dialog should mark the field.
+ */
 export type ProvisionOutcome =
-  | { readonly ok: true }
-  | { readonly ok: false; readonly field: string; readonly message: string };
+  | { readonly kind: "settled" }
+  | { readonly kind: "formError"; readonly field: string; readonly message: string };
 
 export interface BackendProvisionDriverOptions {
   readonly bus?: EventBus;
   readonly register: (request: ProvisionRequest) => Promise<RegisterResult>;
   readonly powerOn: (request: ProvisionRequest) => Promise<void>;
+  /** True when the device is already online, e.g. a retry after a slow power-on. */
+  readonly isOnline?: (id: string) => boolean;
   readonly onJobUpdate: (job: ProvisionJob) => void;
   readonly now?: () => number;
   /** Per-wait timeout; the spec says 20 s. */
@@ -37,6 +43,17 @@ export interface BackendProvisionDriverOptions {
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 const RANK: Readonly<Record<string, number>> = { connecting: 1, online: 2 };
+
+function signatureOf(request: ProvisionRequest): string {
+  return JSON.stringify([
+    request.name,
+    request.type,
+    request.model,
+    request.firmwareVersion,
+    request.siteId,
+    request.location,
+  ]);
+}
 
 function messageOf(error: unknown): string {
   return error instanceof Error && error.message ? error.message : "Provisioning failed";
@@ -51,7 +68,8 @@ export class BackendProvisionDriver {
   private readonly bus: EventBus;
   private readonly now: () => number;
   private readonly timeoutMs: number;
-  private readonly registered = new Set<string>();
+  /** Registered ids with the request they were registered with. */
+  private readonly registered = new Map<string, string>();
 
   constructor(private readonly options: BackendProvisionDriverOptions) {
     this.bus = options.bus ?? defaultBus;
@@ -71,13 +89,16 @@ export class BackendProvisionDriver {
       });
     const fail = (error: unknown): ProvisionOutcome => {
       publish("failed", messageOf(error));
-      return { ok: true };
+      return { kind: "settled" };
     };
 
     // Listen before powering on so no event can slip between the POST and the wait.
     const waiter = this.watch(request.id);
     try {
-      if (!this.registered.has(request.id)) {
+      // A changed request must register again rather than silently keep the
+      // backend's stale name/location.
+      if (this.registered.get(request.id) !== signatureOf(request)) {
+        this.registered.delete(request.id);
         publish("registering");
         let result: RegisterResult;
         try {
@@ -85,16 +106,18 @@ export class BackendProvisionDriver {
         } catch (error) {
           return fail(error);
         }
+        // A 409 after a lost registration response also lands here: the
+        // operator sees "already registered" and must pick another id.
         if (result.kind === "exists") {
           const message = `${request.id} is already registered`;
           publish("failed", message);
-          return { ok: false, field: "id", message };
+          return { kind: "formError", field: "id", message };
         }
         if (result.kind === "invalid") {
           publish("failed", result.message);
-          return { ok: false, field: result.field, message: result.message };
+          return { kind: "formError", field: result.field, message: result.message };
         }
-        this.registered.add(request.id);
+        this.registered.set(request.id, signatureOf(request));
       }
 
       publish("authenticating");
@@ -102,6 +125,12 @@ export class BackendProvisionDriver {
         await this.options.powerOn(request);
       } catch (error) {
         return fail(error);
+      }
+
+      if (this.options.isOnline?.(request.id)) {
+        this.registered.delete(request.id);
+        publish("online");
+        return { kind: "settled" };
       }
 
       publish("configuring");
@@ -112,8 +141,9 @@ export class BackendProvisionDriver {
       if (!(await waiter.reached(2, this.timeoutMs))) {
         return fail(new Error("The device did not come online in time. Try again."));
       }
+      this.registered.delete(request.id);
       publish("online");
-      return { ok: true };
+      return { kind: "settled" };
     } finally {
       waiter.dispose();
     }

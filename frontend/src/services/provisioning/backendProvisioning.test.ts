@@ -53,12 +53,12 @@ describe("registerDevice", () => {
   it("maps 400 to invalid with the form field and server message", async () => {
     const fetchImpl = reply(400, {
       data: null,
-      error: { code: "invalid_request", message: "name is too long", field: "name" },
+      error: { code: "invalid_request", message: "name: must not be empty", field: "name" },
     });
     expect(await registerDevice(REQUEST, fetchImpl, "http://be.test")).toEqual({
       kind: "invalid",
       field: "name",
-      message: "name is too long",
+      message: "must not be empty",
     });
   });
 

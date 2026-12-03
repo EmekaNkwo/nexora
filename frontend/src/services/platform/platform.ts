@@ -223,6 +223,7 @@ function buildPlatform(): Platform {
   const backendProvisioning = new BackendProvisionDriver({
     register: (request) => registerDevice(request),
     powerOn: (request) => powerOnDevice(request),
+    isOnline: (id) => useDeviceStore.getState().devices.get(id)?.status === "online",
     onJobUpdate: (job) => useDeviceStore.getState().upsertProvisionJob(job),
   });
 
@@ -526,7 +527,7 @@ export function cancelFirmwareRollout(rolloutId: string): void {
 
 /**
  * Starts provisioning. In backend mode the promise settles when the flow ends:
- * `ok: false` carries the form field the backend rejected (a 400 or 409 on
+ * `formError` carries the form field the backend rejected (a 400 or 409 on
  * registration); any other failure is reported through the job. Simulator mode
  * is fire-and-forget and resolves immediately.
  */
@@ -534,7 +535,7 @@ export async function provisionDevice(request: ProvisionRequest): Promise<Provis
   const services = getPlatform();
   if (isBackendMode()) return services.backendProvisioning.provision(request);
   services.provisioningService.provision(request);
-  return { ok: true };
+  return { kind: "settled" };
 }
 
 export function validateProvisionRequest(

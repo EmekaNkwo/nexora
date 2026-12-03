@@ -94,10 +94,14 @@ export async function registerDevice(
 
   const { message, field } = errorOf(await readJson(response));
   if (response.status === 400) {
+    // The backend formats messages as "<field>: <reason>"; the field is
+    // already shown next to the input, so keep only the reason.
+    const prefix = typeof field === "string" ? `${field}: ` : "";
+    const reason = message?.startsWith(prefix) ? message.slice(prefix.length) : message;
     return {
       kind: "invalid",
       field: toFormField(field),
-      message: (message ?? "The backend rejected this device.").slice(0, MAX_MESSAGE_LENGTH),
+      message: (reason || "The backend rejected this device.").slice(0, MAX_MESSAGE_LENGTH),
     };
   }
   throw new Error(message?.slice(0, MAX_MESSAGE_LENGTH) ?? `Registration failed (${response.status})`);

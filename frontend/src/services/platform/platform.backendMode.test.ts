@@ -89,7 +89,7 @@ describe("platform provisioning in backend mode", () => {
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     eventBus.emit("device.online", { deviceId: "LAG-3092", at: 1 });
 
-    expect(await done).toEqual({ ok: true });
+    expect(await done).toEqual({ kind: "settled" });
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       "http://backend.test/api/v1/devices",
       "http://emulator.test/devices",
@@ -106,7 +106,7 @@ describe("platform provisioning in backend mode", () => {
     );
     const platform = await import("@/services/platform/platform");
     expect(await platform.provisionDevice(request)).toMatchObject({
-      ok: false,
+      kind: "formError",
       field: "id",
     });
   });
