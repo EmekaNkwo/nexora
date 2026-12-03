@@ -99,6 +99,7 @@ export function DeviceHistoryPanel({ device }: { readonly device: Device }) {
       </div>
 
       <PanelBody flush className="px-1 pt-3">
+        <div data-testid="history-chart">
         {series.status === "error" ? (
           <ErrorState
             title="Could not load history"
@@ -118,6 +119,7 @@ export function DeviceHistoryPanel({ device }: { readonly device: Device }) {
             height={300}
           />
         )}
+        </div>
       </PanelBody>
 
       <div className="grid grid-cols-2 gap-4 border-t border-border px-4 py-3 sm:grid-cols-5">

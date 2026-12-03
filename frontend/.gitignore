@@ -45,3 +45,7 @@ next-env.d.ts
 
 # Local browser-probe scratch output
 /.probe/
+
+# playwright
+/test-results/
+/playwright-report/
