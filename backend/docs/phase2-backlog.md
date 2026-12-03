@@ -38,3 +38,9 @@ Follow-ups that came out of the Phase 1 per-task reviews and the final whole-bra
 - Credentials in `MQTT_URL` are ignored (autopaho needs `ConnectUsername`/`ConnectPassword`), and the emulator logs the raw `--broker` URL.
 - Pin base images and GitHub Actions by digest or SHA.
 - Store tests: weighted 1m/1h aggregate checks, policy checks, and a container per package to reduce CI time.
+
+## Provisioning follow-ups
+
+- If a device's own hello arrives while its registration is being saved (a rare race), the UI shows the automatic "<site> <id>" name until a reload, because `device.patch` carries no name or origin. Add both to the patch event.
+- A lost response to a successful `POST /api/v1/devices` leaves the operator with "already registered" on retry; a delete/decommission endpoint would give them a way out.
+- Reject control characters in `protocol.ValidateHello` strings, as `POST /api/v1/devices` now does.
