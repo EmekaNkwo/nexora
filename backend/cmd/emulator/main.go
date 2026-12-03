@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -25,6 +27,8 @@ type options struct {
 	broker      string
 	connectRate int
 	control     string
+
+	allowedOrigins []string
 }
 
 func parseOptions(args []string) (options, error) {
@@ -36,9 +40,15 @@ func parseOptions(args []string) (options, error) {
 	fs.StringVar(&o.broker, "broker", "mqtt://127.0.0.1:1883", "MQTT broker URL")
 	fs.IntVar(&o.connectRate, "connect-rate", 200, "device connections started per second")
 	fs.StringVar(&o.control, "control", "127.0.0.1:8090", "fault-injection API listen address")
+	origins := fs.String("allowed-origins", "http://localhost:3000", "comma-separated browser origins allowed to call the control API")
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
+	parsed, err := parseOrigins(*origins)
+	if err != nil {
+		return o, err
+	}
+	o.allowedOrigins = parsed
 	switch {
 	case o.devices < 1:
 		return o, fmt.Errorf("--devices must be at least 1, got %d", o.devices)
@@ -50,6 +60,24 @@ func parseOptions(args []string) (options, error) {
 		return o, fmt.Errorf("--connect-rate must be 1-1000000, got %d", o.connectRate)
 	}
 	return o, nil
+}
+
+// parseOrigins splits a comma-separated list of full origins (scheme://host[:port]).
+func parseOrigins(raw string) ([]string, error) {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		u, err := url.Parse(part)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+			u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+			return nil, fmt.Errorf("--allowed-origins: %q is not a full origin like http://localhost:3000", part)
+		}
+		out = append(out, part)
+	}
+	return out, nil
 }
 
 func main() {
@@ -80,7 +108,7 @@ func run(opts options) error {
 	faults := emulator.NewFaults()
 	srv := &http.Server{
 		Addr:              opts.control,
-		Handler:           emulator.ControlHandler(faults),
+		Handler:           emulator.ControlHandler(faults, opts.allowedOrigins),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	serverErr := make(chan error, 1)

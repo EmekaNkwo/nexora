@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import {
@@ -14,6 +14,8 @@ import {
   stopSimulation,
 } from "@/services/platform/platform";
 import type { SocketState } from "@/services/websocket/mockSocket";
+import { runInjection } from "@/services/simulator/injectionPlan";
+import { useDeviceStore } from "@/stores/deviceStore";
 import { useSimulationStore } from "@/stores/simulationStore";
 import { useActivityStore } from "@/stores/activityStore";
 import type { InfrastructureMetrics } from "@/types/activity";
@@ -112,4 +114,32 @@ export function useLastInjection(): {
   at: number;
 } | null {
   return useSimulationStore((state) => state.lastInjection);
+}
+
+export interface EmulatorInjectionState {
+  readonly status: "idle" | "pending" | "success" | "error";
+  readonly message: string;
+  /** The failure currently in flight, so only its button is disabled. */
+  readonly pendingKind: FailureKind | null;
+}
+
+export interface EmulatorInjection {
+  readonly state: EmulatorInjectionState;
+  readonly inject: (kind: FailureKind) => Promise<void>;
+}
+
+const IDLE_INJECTION: EmulatorInjectionState = { status: "idle", message: "", pendingKind: null };
+
+/** Backend-mode failure injection through the emulator control API. */
+export function useEmulatorInjection(): EmulatorInjection {
+  const [state, setState] = useState<EmulatorInjectionState>(IDLE_INJECTION);
+
+  const inject = useCallback(async (kind: FailureKind): Promise<void> => {
+    setState({ status: "pending", message: "Sending to the emulator…", pendingKind: kind });
+    const devices = Array.from(useDeviceStore.getState().devices.values());
+    const result = await runInjection(kind, devices);
+    setState({ status: result.status, message: result.message, pendingKind: null });
+  }, []);
+
+  return { state, inject };
 }

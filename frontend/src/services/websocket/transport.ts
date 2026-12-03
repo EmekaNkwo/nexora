@@ -21,6 +21,11 @@ const rawBackend = process.env.NEXT_PUBLIC_NEXORA_BACKEND?.trim();
 /** Base URL of the Go backend, or `undefined` to run the in-browser simulator. */
 export const backendUrl: string | undefined = rawBackend ? rawBackend : undefined;
 
+const rawEmulator = process.env.NEXT_PUBLIC_NEXORA_EMULATOR?.trim();
+
+/** Base URL of the emulator's fault-injection API, or `undefined` when not configured. */
+export const emulatorUrl: string | undefined = rawEmulator ? rawEmulator : undefined;
+
 export function isBackendMode(): boolean {
   return backendUrl !== undefined;
 }

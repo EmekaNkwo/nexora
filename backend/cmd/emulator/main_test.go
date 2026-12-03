@@ -20,6 +20,14 @@ func TestParseOptions(t *testing.T) {
 			func(o options) bool {
 				return o.devices == 5 && o.seed == 7 && o.interval == 250*time.Millisecond && o.connectRate == 10
 			}},
+		{"origins default", nil, false, func(o options) bool {
+			return len(o.allowedOrigins) == 1 && o.allowedOrigins[0] == "http://localhost:3000"
+		}},
+		{"origins list", []string{"--allowed-origins", "http://a.example, http://b.example:81,"}, false, func(o options) bool {
+			return len(o.allowedOrigins) == 2 && o.allowedOrigins[0] == "http://a.example" && o.allowedOrigins[1] == "http://b.example:81"
+		}},
+		{"origins wildcard", []string{"--allowed-origins", "*"}, true, nil},
+		{"origins not an origin", []string{"--allowed-origins", "http://a.example/path"}, true, nil},
 		{"zero devices", []string{"--devices", "0"}, true, nil},
 		{"seed too big", []string{"--seed", "4294967296"}, true, nil},
 		{"zero interval", []string{"--interval", "0s"}, true, nil},
