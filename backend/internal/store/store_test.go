@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -68,5 +69,42 @@ func TestTelemetryCopyAndHistory(t *testing.T) {
 	agg, err := repo.History(ctx, store.Source1m, "LAG-1000", protocol.MetricTemperature, base, base.Add(10*time.Minute), 5*time.Minute)
 	if err != nil || len(agg) != 2 || agg[1].Max != 48 {
 		t.Fatalf("1m source: %v err=%v", agg, err)
+	}
+}
+
+func TestDeviceRepoInsertAndOrigin(t *testing.T) {
+	pool := storetest.Start(t)
+	ctx := context.Background()
+	repo := store.NewDeviceRepo(pool)
+	api := store.Device{ID: "API-1", Name: "Front Door", Type: "motion-sensor", Model: "NX-M1", Firmware: "1.0.0", Origin: store.OriginAPI,
+		Location: protocol.Location{Lat: 6.5, Lng: 3.4, Site: "Lagos Cold Storage", City: "Lagos", Region: "West Africa"}, Status: "offline"}
+	if err := repo.Insert(ctx, api); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Insert(ctx, api); !errors.Is(err, store.ErrDeviceExists) {
+		t.Fatalf("duplicate insert err = %v, want ErrDeviceExists", err)
+	}
+
+	// A hello (Upsert) must not rename an API device or change its origin.
+	hello := api
+	hello.Name, hello.Origin, hello.Firmware = "Lagos Cold Storage API-1", store.OriginSelf, "1.1.0"
+	if err := repo.Upsert(ctx, hello); err != nil {
+		t.Fatal(err)
+	}
+	// A brand-new device from Upsert defaults to origin self.
+	self := store.Device{ID: "SELF-1", Name: "SELF-1", Type: "motion-sensor", Model: "NX-M1", Firmware: "1.0.0", Status: "offline"}
+	if err := repo.Upsert(ctx, self); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := repo.All(ctx)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("all=%v err=%v", all, err)
+	}
+	if got := all[0]; got.ID != "API-1" || got.Name != "Front Door" || got.Origin != store.OriginAPI || got.Firmware != "1.1.0" {
+		t.Fatalf("api device after hello: %+v", got)
+	}
+	if got := all[1]; got.ID != "SELF-1" || got.Origin != store.OriginSelf {
+		t.Fatalf("self device: %+v", got)
 	}
 }
