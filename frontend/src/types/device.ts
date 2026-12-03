@@ -185,6 +185,24 @@ export interface DeviceLocation extends GeoPoint {
   readonly region: string;
 }
 
+/**
+ * A device as serialised by the Go backend (`device.View`). It carries only
+ * what the backend knows; simulator-only fields are filled in by
+ * `fromBackendView`.
+ */
+export interface BackendDeviceView {
+  readonly id: string;
+  readonly name: string;
+  readonly type: DeviceType;
+  readonly model: string;
+  readonly firmwareVersion: string;
+  readonly location: DeviceLocation;
+  readonly status: DeviceStatus;
+  /** Unix ms; 0 if the device has never reported. */
+  readonly lastSeen: number;
+  readonly latest: MetricValues;
+}
+
 /** Actuator state the platform can drive via commands. */
 export interface DeviceActuators {
   readonly fan: boolean;

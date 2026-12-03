@@ -1,5 +1,7 @@
 "use client";
 
+import { useEffect } from "react";
+
 import { Play, RotateCcw, Square, Wand2, Zap } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -15,7 +17,14 @@ import {
 } from "@/components/ui/sheet";
 import { SectionHeading } from "@/components/shared/Panel";
 import { DemoWalkthrough } from "@/components/simulator/DemoWalkthrough";
-import { useSimulatorControls, useSimulatorState } from "@/hooks/useSimulator";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  useEmulatorInjection,
+  useSimulatorControls,
+  useSimulatorState,
+} from "@/hooks/useSimulator";
+import { backendDescription, isInjectionSupported } from "@/services/simulator/injectionPlan";
+import { emulatorUrl, isBackendMode } from "@/services/websocket/transport";
 import { useUiStore } from "@/stores/uiStore";
 import { cn } from "@/lib/utils";
 import {
@@ -74,6 +83,15 @@ export function SimulatorPanel() {
   const setOpen = useUiStore((state) => state.setSimulatorPanelOpen);
   const { config, stats, running, metrics } = useSimulatorState();
   const controls = useSimulatorControls();
+  const emulator = useEmulatorInjection();
+  const backend = isBackendMode();
+  const emulatorConfigured = emulatorUrl !== undefined;
+  const resetFeedback = emulator.reset;
+
+  // No stale result when the panel is reopened.
+  useEffect(() => {
+    if (open) resetFeedback();
+  }, [open, resetFeedback]);
 
   return (
     <Sheet open={open} onOpenChange={setOpen}>
@@ -90,148 +108,185 @@ export function SimulatorPanel() {
         </SheetHeader>
 
         <div className="space-y-6 px-4 pb-6">
-          <section className="space-y-3">
-            <div className="flex items-center gap-2">
-              <Button
-                onClick={controls.toggle}
-                variant={running ? "secondary" : "default"}
-                size="sm"
-                className="flex-1 gap-1.5"
-              >
-                {running ? (
-                  <>
-                    <Square className="size-3.5" aria-hidden="true" /> Stop
-                  </>
-                ) : (
-                  <>
-                    <Play className="size-3.5" aria-hidden="true" /> Start
-                  </>
-                )}
-              </Button>
-              <Button
-                onClick={controls.reset}
-                variant="outline"
-                size="sm"
-                className="gap-1.5"
-              >
-                <RotateCcw className="size-3.5" aria-hidden="true" /> Reset
-              </Button>
-            </div>
-
-            <dl className="grid grid-cols-3 gap-2 rounded-md border border-border bg-muted/30 p-2.5 text-center">
-              <div>
-                <dt className="ops-label">Tick</dt>
-                <dd className="tabular text-sm font-medium">{formatCompact(stats.tick)}</dd>
-              </div>
-              <div>
-                <dt className="ops-label">Msg/s</dt>
-                <dd className="tabular text-sm font-medium">
-                  {formatCompact(metrics.messagesPerSecond)}
-                </dd>
-              </div>
-              <div>
-                <dt className="ops-label">Tick cost</dt>
-                <dd className="tabular text-sm font-medium">
-                  {stats.lastTickDurationMs.toFixed(1)}ms
-                </dd>
-              </div>
-            </dl>
-          </section>
-
-          <section className="space-y-2.5">
-            <SectionHeading>Event rate</SectionHeading>
-            <RadioGroup
-              value={config.rate}
-              onValueChange={(value) => controls.setRate(value as EventRate)}
-              className="gap-2"
-            >
-              {Object.values(EVENT_RATE_PROFILES).map((profile) => (
-                <Label
-                  key={profile.rate}
-                  className={cn(
-                    "flex cursor-pointer items-center gap-2.5 rounded-md border border-border p-2.5 text-sm transition-colors hover:bg-accent/40",
-                    config.rate === profile.rate && "border-primary/50 bg-primary/5",
-                  )}
-                >
-                  <RadioGroupItem value={profile.rate} />
-                  <span className="flex-1">{profile.label}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {profile.tickMs}ms · {Math.round(profile.fleetFractionPerTick * 100)}% of
-                    fleet
-                  </span>
-                </Label>
-              ))}
-            </RadioGroup>
-          </section>
-
-          <section className="space-y-2.5">
-            <SectionHeading>Simulation scale</SectionHeading>
-            <div className="grid grid-cols-5 gap-1.5">
-              {SIMULATION_SCALES.map((scale) => (
+          {!backend ? (
+            <section className="space-y-3">
+              <div className="flex items-center gap-2">
                 <Button
-                  key={scale}
+                  onClick={controls.toggle}
+                  variant={running ? "secondary" : "default"}
                   size="sm"
-                  variant={config.deviceCount === scale ? "default" : "outline"}
-                  onClick={() => controls.setScale(scale)}
-                  className="px-0 text-xs"
+                  className="flex-1 gap-1.5"
                 >
-                  {scale >= 1000 ? `${scale / 1000}k` : scale}
+                  {running ? (
+                    <>
+                      <Square className="size-3.5" aria-hidden="true" /> Stop
+                    </>
+                  ) : (
+                    <>
+                      <Play className="size-3.5" aria-hidden="true" /> Start
+                    </>
+                  )}
                 </Button>
-              ))}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {formatNumber(config.deviceCount)} devices simulated. Scaling up preserves the
-              existing fleet — devices are deterministic in their seed and index.
-            </p>
-          </section>
-
-          <section className="space-y-2.5">
-            <SectionHeading>Device events</SectionHeading>
-            <div className="space-y-1.5">
-              {FEATURE_LABELS.map((feature) => (
-                <Label
-                  key={feature.key}
-                  className="flex cursor-pointer items-start gap-2.5 rounded-md p-1.5 text-sm transition-colors hover:bg-accent/40"
+                <Button
+                  onClick={controls.reset}
+                  variant="outline"
+                  size="sm"
+                  className="gap-1.5"
                 >
-                  <Checkbox
-                    checked={config.features[feature.key]}
-                    onCheckedChange={(checked) =>
-                      controls.setFeature(feature.key, checked === true)
-                    }
-                    className="mt-0.5"
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="block">{feature.label}</span>
-                    <span className="block text-xs text-muted-foreground">
-                      {feature.description}
-                    </span>
-                  </span>
-                </Label>
-              ))}
-            </div>
-          </section>
+                  <RotateCcw className="size-3.5" aria-hidden="true" /> Reset
+                </Button>
+              </div>
+
+              <dl className="grid grid-cols-3 gap-2 rounded-md border border-border bg-muted/30 p-2.5 text-center">
+                <div>
+                  <dt className="ops-label">Tick</dt>
+                  <dd className="tabular text-sm font-medium">{formatCompact(stats.tick)}</dd>
+                </div>
+                <div>
+                  <dt className="ops-label">Msg/s</dt>
+                  <dd className="tabular text-sm font-medium">
+                    {formatCompact(metrics.messagesPerSecond)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="ops-label">Tick cost</dt>
+                  <dd className="tabular text-sm font-medium">
+                    {stats.lastTickDurationMs.toFixed(1)}ms
+                  </dd>
+                </div>
+              </dl>
+            </section>
+          ) : null}
+
+          {!backend ? (
+            <>
+              <section className="space-y-2.5">
+                <SectionHeading>Event rate</SectionHeading>
+                <RadioGroup
+                  value={config.rate}
+                  onValueChange={(value) => controls.setRate(value as EventRate)}
+                  className="gap-2"
+                >
+                  {Object.values(EVENT_RATE_PROFILES).map((profile) => (
+                    <Label
+                      key={profile.rate}
+                      className={cn(
+                        "flex cursor-pointer items-center gap-2.5 rounded-md border border-border p-2.5 text-sm transition-colors hover:bg-accent/40",
+                        config.rate === profile.rate && "border-primary/50 bg-primary/5",
+                      )}
+                    >
+                      <RadioGroupItem value={profile.rate} />
+                      <span className="flex-1">{profile.label}</span>
+                      <span className="text-xs text-muted-foreground">
+                        {profile.tickMs}ms · {Math.round(profile.fleetFractionPerTick * 100)}% of
+                        fleet
+                      </span>
+                    </Label>
+                  ))}
+                </RadioGroup>
+              </section>
+
+              <section className="space-y-2.5">
+                <SectionHeading>Simulation scale</SectionHeading>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {SIMULATION_SCALES.map((scale) => (
+                    <Button
+                      key={scale}
+                      size="sm"
+                      variant={config.deviceCount === scale ? "default" : "outline"}
+                      onClick={() => controls.setScale(scale)}
+                      className="px-0 text-xs"
+                    >
+                      {scale >= 1000 ? `${scale / 1000}k` : scale}
+                    </Button>
+                  ))}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {formatNumber(config.deviceCount)} devices simulated. Scaling up preserves the
+                  existing fleet — devices are deterministic in their seed and index.
+                </p>
+              </section>
+
+              <section className="space-y-2.5">
+                <SectionHeading>Device events</SectionHeading>
+                <div className="space-y-1.5">
+                  {FEATURE_LABELS.map((feature) => (
+                    <Label
+                      key={feature.key}
+                      className="flex cursor-pointer items-start gap-2.5 rounded-md p-1.5 text-sm transition-colors hover:bg-accent/40"
+                    >
+                      <Checkbox
+                        checked={config.features[feature.key]}
+                        onCheckedChange={(checked) =>
+                          controls.setFeature(feature.key, checked === true)
+                        }
+                        className="mt-0.5"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block">{feature.label}</span>
+                        <span className="block text-xs text-muted-foreground">
+                          {feature.description}
+                        </span>
+                      </span>
+                    </Label>
+                  ))}
+                </div>
+              </section>
+            </>
+          ) : null}
 
           <section className="space-y-2.5">
             <SectionHeading>Failure injection</SectionHeading>
+            {backend && !emulatorConfigured ? (
+              <p className="text-xs text-muted-foreground">
+                Failure injection is unavailable: set NEXT_PUBLIC_NEXORA_EMULATOR to the emulator
+                URL.
+              </p>
+            ) : null}
             <div className="space-y-1.5">
-              {Object.values(FAILURE_DESCRIPTORS).map((descriptor) => (
-                <Button
-                  key={descriptor.kind}
-                  variant="outline"
-                  size="sm"
-                  onClick={() => controls.inject(descriptor.kind)}
-                  className="h-auto w-full justify-start gap-2.5 py-2 text-left"
-                >
-                  <Zap className="size-3.5 shrink-0 text-status-critical" aria-hidden="true" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-xs font-medium">{descriptor.label}</span>
-                    <span className="block whitespace-normal text-[0.7rem] text-muted-foreground">
-                      {descriptor.description}
+              {Object.values(FAILURE_DESCRIPTORS).map((descriptor) => {
+                const unsupported = backend && !isInjectionSupported(descriptor.kind);
+                const disabled =
+                  backend &&
+                  (!emulatorConfigured || unsupported || emulator.state.status === "pending");
+                return (
+                  <Button
+                    key={descriptor.kind}
+                    variant="outline"
+                    size="sm"
+                    disabled={disabled}
+                    onClick={() =>
+                      backend ? void emulator.inject(descriptor.kind) : controls.inject(descriptor.kind)
+                    }
+                    className="h-auto w-full justify-start gap-2.5 py-2 text-left"
+                  >
+                    <Zap className="size-3.5 shrink-0 text-status-critical" aria-hidden="true" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-xs font-medium">{descriptor.label}</span>
+                      <span className="block whitespace-normal text-[0.7rem] text-muted-foreground">
+                        {unsupported
+                          ? "Not available with the backend yet"
+                          : backend
+                            ? backendDescription(descriptor.kind, descriptor.description)
+                            : descriptor.description}
+                      </span>
                     </span>
-                  </span>
-                </Button>
-              ))}
+                  </Button>
+                );
+              })}
             </div>
+            {backend ? (
+              <div aria-live="polite">
+                {emulator.state.status === "idle" ? null : (
+                  <Alert
+                      role="status"
+                      variant={emulator.state.status === "error" ? "destructive" : "default"}
+                    >
+                    <AlertDescription>{emulator.state.message}</AlertDescription>
+                  </Alert>
+                )}
+              </div>
+            ) : null}
           </section>
 
           <section className="space-y-2.5">
@@ -240,7 +295,11 @@ export function SimulatorPanel() {
                 <Wand2 className="size-3" aria-hidden="true" /> Guided walkthrough
               </span>
             </SectionHeading>
-            <DemoWalkthrough />
+            {backend ? (
+              <p className="text-xs text-muted-foreground">Available in a later release</p>
+            ) : (
+              <DemoWalkthrough />
+            )}
           </section>
         </div>
       </SheetContent>

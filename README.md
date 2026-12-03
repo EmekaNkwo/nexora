@@ -3,9 +3,11 @@
 An operations console for fleets of connected devices — real-time telemetry, automation rules,
 alerting, remote commands and OTA firmware rollouts.
 
-**Frontend-only.** There is no backend; devices, physics, radio link, transport, latency and
-packet loss are all simulated in the browser. The point isn't charts of fake numbers — it's
-that the whole causal chain actually runs:
+**Two modes.** By default the app is frontend-only: devices, physics, radio link, transport,
+latency and packet loss are all simulated in the browser. Set `NEXT_PUBLIC_NEXORA_BACKEND` and the
+same UI instead runs against the Go backend (MQTT ingest, TimescaleDB history, WebSocket stream);
+see [Running against the Go backend](#running-against-the-go-backend). The point isn't charts
+of fake numbers in either mode — it's that the whole causal chain actually runs in the simulator:
 
 ```
  telemetry → threshold breach → alert → rule fires → command dispatched
@@ -47,6 +49,54 @@ table (toggle paging ↔ continuous scroll in the footer); any device page for g
 and a health score broken down by factor; the rule builder's execution log; editing a
 threshold and reloading to find it still there; CSV export on Devices, Alerts and Telemetry;
 `⌘⇧D` for tick cost, FPS, buffer memory and dropped frames.
+
+### Running against the Go backend
+
+```bash
+docker compose up --build          # TimescaleDB, Mosquitto, backend (:8080), emulator (:8090)
+
+# frontend/.env.local
+NEXT_PUBLIC_NEXORA_BACKEND=http://localhost:8080    # unset = in-browser simulator
+NEXT_PUBLIC_NEXORA_EMULATOR=http://localhost:8090   # enables failure injection in the ⌘⇧S panel
+```
+
+In backend mode the simulator panel only offers failure injection (via the emulator); the
+in-browser engine controls and walkthrough are hidden.
+
+The backend only accepts `http://localhost:3000` as an origin by default (REST CORS and
+WebSocket), so open the app at `localhost`, not `127.0.0.1`. Override with
+`NEXORA_ALLOWED_ORIGINS` on the backend and `--allowed-origins` on the emulator.
+
+**Backend settings.** `REPORT_INTERVAL` (default `2s`) is how often devices are expected to
+report; the sweeper marks a device offline after 3x that interval without telemetry, so the
+emulator's `--interval` must match it (a longer emulator interval makes devices flap offline).
+`LOG_LEVEL` (default `info`) accepts `debug`, `info`, `warn` or `error`.
+
+**Emulator control endpoints** (`:8090`; JSON bodies, `Content-Type: application/json`; browser
+callers must come from an allowed origin). The failure-injection panel uses these:
+
+```bash
+curl -X POST localhost:8090/faults/LAG-1000 -H 'Content-Type: application/json' -d '{"active":true}'  # start/stop a sustained fault
+curl -X POST localhost:8090/faults/LAG-1000/spike -H 'Content-Type: application/json'                  # one-off spike
+curl -X POST localhost:8090/outage -H 'Content-Type: application/json' -d '{"seconds":30}'             # drop all devices (LWT -> offline)
+```
+
+Backend probes: `GET :8080/healthz`, `GET :8080/readyz`, `GET :8080/metrics`.
+
+**Tests**
+
+```bash
+cd backend
+make test              # all packages with -race, incl. ./test/integration (needs Docker)
+make cover             # internal/ + pkg/ with coverage total (CI requires >= 80%); store/app tests also use Docker
+make test-integration  # end-to-end MQTT -> Timescale -> WebSocket; needs Docker
+
+cd frontend
+npm run test:e2e       # Playwright against the running compose stack (npx playwright install chromium first)
+```
+
+CI (`.github/workflows/ci.yml`) runs the backend (vet, golangci-lint, coverage gate, integration),
+frontend (typecheck, lint, unit) and a backend-mode browser e2e job.
 
 ---
 

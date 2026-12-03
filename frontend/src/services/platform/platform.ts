@@ -8,7 +8,15 @@ import { ProvisioningService } from "@/services/provisioning/provisioningService
 import { RuleEngine, type RuleActionExecutor } from "@/services/rules/ruleEngine";
 import { simulationEngine } from "@/services/simulator/simulationEngine";
 import { telemetryRepository } from "@/services/telemetry/telemetryRepository";
+import { fromBackendView } from "@/services/devices/backendView";
 import { mockSocket } from "@/services/websocket/mockSocket";
+import { RealSocket } from "@/services/websocket/realSocket";
+import {
+  backendUrl,
+  isBackendMode,
+  toWebSocketUrl,
+  type Transport,
+} from "@/services/websocket/transport";
 import { useActivityStore } from "@/stores/activityStore";
 import {
   getCriticalAlertCount,
@@ -60,6 +68,15 @@ const METRICS_INTERVAL_MS = 1000;
 const SWEEP_INTERVAL_MS = 10_000;
 /** A device reporting nothing for this long is considered stale. */
 const STALE_AFTER_MS = 60_000;
+
+/**
+ * The data path's socket: a real WebSocket to the Go backend when
+ * `NEXT_PUBLIC_NEXORA_BACKEND` is set, otherwise the in-browser simulator's.
+ */
+export const transport: Transport =
+  isBackendMode() && backendUrl !== undefined
+    ? new RealSocket({ url: toWebSocketUrl(backendUrl) })
+    : mockSocket;
 
 export interface Platform {
   readonly alertEngine: AlertEngine;
@@ -244,9 +261,19 @@ export function startPlatform(): void {
   const deviceStore = useDeviceStore.getState();
   const simulationStore = useSimulationStore.getState();
 
-  // Seed the fleet from the simulator before any telemetry arrives.
-  simulationEngine.setScale(simulationStore.config.deviceCount);
-  deviceStore.setFleet(simulationEngine.initialise());
+  // Seed the fleet from the simulator before any telemetry arrives. In
+  // backend mode the fleet arrives as a `stream.snapshot` instead.
+  if (!isBackendMode()) {
+    simulationEngine.setScale(simulationStore.config.deviceCount);
+    deviceStore.setFleet(simulationEngine.initialise());
+  }
+
+  disposers.push(
+    eventBus.on("stream.snapshot", ({ devices }) => {
+      const now = Date.now();
+      useDeviceStore.getState().setFleet(devices.map((view) => fromBackendView(view, now)));
+    }),
+  );
 
   // Buffered store writes. Telemetry arrives far faster than React should
   // re-render, so patches accumulate here and commit on an interval.
@@ -309,7 +336,7 @@ export function startPlatform(): void {
   );
 
   disposers.push(
-    mockSocket.onStateChange((socketState) => {
+    transport.onStateChange((socketState) => {
       useSimulationStore.getState().setSocketState(socketState);
     }),
   );
@@ -321,7 +348,7 @@ export function startPlatform(): void {
   timers.push(
     setInterval(() => {
       const now = Date.now();
-      useActivityStore.getState().setMetrics(mockSocket.metrics.snapshot(now));
+      useActivityStore.getState().setMetrics(transport.metrics.snapshot(now));
       useSimulationStore.getState().setStats(simulationEngine.stats);
       useAlertStore.getState().wakeSnoozed(now);
     }, METRICS_INTERVAL_MS),
@@ -341,14 +368,16 @@ export function startPlatform(): void {
     }, SWEEP_INTERVAL_MS),
   );
 
-  simulationEngine.start();
+  if (isBackendMode()) transport.connect();
+  else simulationEngine.start();
 }
 
 export function stopPlatform(): void {
   if (!started) return;
   started = false;
 
-  simulationEngine.stop();
+  if (isBackendMode()) transport.disconnect();
+  else simulationEngine.stop();
   platform?.activityBridge.stop();
 
   for (const timer of timers) clearInterval(timer);
@@ -366,7 +395,13 @@ export function isPlatformRunning(): boolean {
 /* services directly.                                                 */
 /* ------------------------------------------------------------------ */
 
+/*
+ * In backend mode the fleet belongs to the server. The in-browser engine
+ * controls below are inert there, so nothing can replace the live fleet with a
+ * fabricated one or run a second simulator beside the real stream.
+ */
 export function startSimulation(): void {
+  if (isBackendMode()) return;
   simulationEngine.start();
   useSimulationStore.getState().setStats(simulationEngine.stats);
 }
@@ -377,6 +412,7 @@ export function stopSimulation(): void {
 }
 
 export function resetSimulation(): void {
+  if (isBackendMode()) return;
   const services = getPlatform();
   services.alertEngine.reset();
   services.ruleEngine.resetRuntime();
@@ -402,6 +438,7 @@ export function setSimulationFeatures(features: Partial<SimulationFeatures>): vo
 }
 
 export function setSimulationScale(deviceCount: number): void {
+  if (isBackendMode()) return;
   useSimulationStore.getState().setDeviceCount(deviceCount);
   useDeviceStore.getState().setFleet(simulationEngine.setScale(deviceCount));
 }

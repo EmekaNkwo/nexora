@@ -1,6 +1,7 @@
 import type { Alert } from "./alerts";
 import type { DeviceCommand } from "./commands";
 import type {
+  BackendDeviceView,
   Device,
   DeviceMode,
   DevicePatch,
@@ -96,6 +97,14 @@ export interface NexoraEventMap {
     readonly frameCount: number;
     readonly durationMs: number;
   };
+
+  /** First message of a backend stream: the full fleet at sequence `seq`. */
+  "stream.snapshot": {
+    readonly devices: readonly BackendDeviceView[];
+    readonly seq: number;
+  };
+  /** The server dropped `dropped` messages for this slow client since `since`. */
+  "stream.lagged": { readonly dropped: number; readonly since: number };
 
   "socket.connected": { readonly at: number };
   "socket.disconnected": { readonly at: number; readonly reason: string };

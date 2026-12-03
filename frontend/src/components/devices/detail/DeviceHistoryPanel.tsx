@@ -5,10 +5,13 @@ import { useMemo, useState } from "react";
 
 import { Panel, PanelBody, PanelFooter, PanelHeader } from "@/components/shared/Panel";
 import { StatBlock } from "@/components/shared/KpiTile";
+import { ChartSkeleton, ErrorState } from "@/components/shared/states";
 import { TelemetryChart } from "@/components/telemetry/TelemetryChart";
 import { Button } from "@/components/ui/button";
 import { useTelemetrySeries } from "@/hooks/useTelemetry";
 import { resolveThresholds } from "@/services/telemetry/thresholds";
+import { BackendFooter } from "@/components/devices/detail/BackendFooter";
+import { isBackendMode } from "@/services/websocket/transport";
 import { useThresholdStore } from "@/stores/thresholdStore";
 import type { Device } from "@/types/device";
 import { DEVICE_TYPE_DESCRIPTORS } from "@/types/device";
@@ -40,6 +43,11 @@ export function DeviceHistoryPanel({ device }: { readonly device: Device }) {
   }, [device, profiles, metric]);
 
   const { stats } = series;
+  const backend = isBackendMode();
+  // In backend mode there are no statistics until the server has answered;
+  // zeros would read as real measurements.
+  const hasStats = !backend || (series.status === "ready" && stats.count > 0);
+  const show = (text: string): string => (hasStats ? text : "—");
 
   return (
     <Panel flush>
@@ -91,42 +99,63 @@ export function DeviceHistoryPanel({ device }: { readonly device: Device }) {
       </div>
 
       <PanelBody flush className="px-1 pt-3">
-        <TelemetryChart
-          points={series.points}
-          metric={metric}
-          range={range}
-          threshold={threshold}
-          liveFrom={series.synthesised ? series.liveFrom : undefined}
-          height={300}
-        />
+        <div data-testid="history-chart">
+          {series.status === "error" ? (
+            <ErrorState
+              title="Could not load history"
+              description={series.error}
+              onRetry={series.retry}
+              className="h-[300px] justify-center py-0"
+            />
+          ) : series.status === "loading" ? (
+            <ChartSkeleton height={300} />
+          ) : (
+            <TelemetryChart
+              points={series.points}
+              metric={metric}
+              range={range}
+              threshold={threshold}
+              liveFrom={series.synthesised ? series.liveFrom : undefined}
+              height={300}
+            />
+          )}
+        </div>
       </PanelBody>
 
       <div className="grid grid-cols-2 gap-4 border-t border-border px-4 py-3 sm:grid-cols-5">
-        <StatBlock label="Latest" value={formatMetricValue(metric, stats.last)} />
-        <StatBlock label="Minimum" value={formatMetricValue(metric, stats.min)} />
-        <StatBlock label="Maximum" value={formatMetricValue(metric, stats.max)} />
-        <StatBlock label="Mean" value={formatMetricValue(metric, stats.mean)} />
+        <StatBlock label="Latest" value={show(formatMetricValue(metric, stats.last))} />
+        <StatBlock label="Minimum" value={show(formatMetricValue(metric, stats.min))} />
+        <StatBlock label="Maximum" value={show(formatMetricValue(metric, stats.max))} />
+        <StatBlock label="Mean" value={show(formatMetricValue(metric, stats.mean))} />
         <StatBlock
           label="Change"
-          value={`${formatDelta(stats.delta, METRIC_DESCRIPTORS[metric].decimals)}${METRIC_DESCRIPTORS[metric].unit}`}
-          tone={stats.delta === 0 ? "neutral" : stats.delta > 0 ? "warning" : "online"}
+          value={show(
+            `${formatDelta(stats.delta, METRIC_DESCRIPTORS[metric].decimals)}${METRIC_DESCRIPTORS[metric].unit}`,
+          )}
+          tone={!hasStats || stats.delta === 0 ? "neutral" : stats.delta > 0 ? "warning" : "online"}
         />
       </div>
 
       <PanelFooter>
-        <span>
-          {stats.count} recorded sample{stats.count === 1 ? "" : "s"} in the live buffer
-          {stats.stdDev > 0
-            ? ` · σ ${stats.stdDev.toFixed(METRIC_DESCRIPTORS[metric].decimals + 1)}`
-            : ""}
-        </span>
-        {series.synthesised ? (
-          <span className="text-status-warning/90">
-            History before the “live” marker is regenerated from this device&apos;s signal
-            model
-          </span>
+        {backend ? (
+          <BackendFooter series={series} />
         ) : (
-          <span>Entire window is recorded telemetry</span>
+          <>
+            <span>
+              {stats.count} recorded sample{stats.count === 1 ? "" : "s"} in the live buffer
+              {stats.stdDev > 0
+                ? ` · σ ${stats.stdDev.toFixed(METRIC_DESCRIPTORS[metric].decimals + 1)}`
+                : ""}
+            </span>
+            {series.synthesised ? (
+              <span className="text-status-warning/90">
+                History before the “live” marker is regenerated from this device&apos;s signal
+                model
+              </span>
+            ) : (
+              <span>Entire window is recorded telemetry</span>
+            )}
+          </>
         )}
       </PanelFooter>
     </Panel>

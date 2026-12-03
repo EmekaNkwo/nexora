@@ -1,9 +1,10 @@
 import { EventBus, eventBus as defaultBus } from "@/services/events/eventBus";
+import type { SocketState, Transport } from "@/services/websocket/transport";
 import { TransportMetrics } from "@/services/websocket/transportMetrics";
 import type { NexoraEventMap, NexoraEventName } from "@/types/events";
 import { createRng, type Rng } from "@/utils/random";
 
-export type SocketState = "disconnected" | "connecting" | "connected";
+export type { SocketState };
 
 export interface MockSocketOptions {
   readonly bus?: EventBus;
@@ -30,7 +31,7 @@ export interface MockSocketOptions {
  * `publish` is server→client (telemetry, alerts, lifecycle). `send` is
  * client→server (commands) and resolves once the simulated backend replies.
  */
-export class MockSocket {
+export class MockSocket implements Transport {
   private state: SocketState = "disconnected";
   private readonly bus: EventBus;
   private readonly rng: Rng;

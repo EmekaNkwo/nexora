@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GOLANGCI_LINT_VERSION: v2.15.0
+  MIN_COVERAGE: "80.0"
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: go vet
+        run: go vet ./...
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          working-directory: backend
+      # Same targets as local development; -p 2 keeps Docker container start-up
+      # from being overloaded by parallel test binaries.
+      - name: Unit tests with coverage
+        shell: bash
+        run: |
+          set -o pipefail
+          make cover | tee cover.txt
+      - name: Enforce coverage threshold
+        shell: bash
+        run: |
+          total=$(awk '/^total:/ { gsub("%", "", $NF); print $NF }' cover.txt)
+          echo "total coverage: ${total}% (minimum ${MIN_COVERAGE}%)"
+          awk -v t="$total" -v m="$MIN_COVERAGE" 'BEGIN { exit !(t != "" && t + 0 >= m + 0) }'
+      - name: Integration tests (Docker)
+        run: make test-integration
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+
+  e2e-backend:
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the stack
+        run: docker compose up --build -d
+      - name: Wait for the backend to be ready
+        run: |
+          for i in $(seq 1 45); do
+            if [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/readyz)" = "200" ]; then
+              echo "backend ready after $((i * 2))s"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "backend did not become ready within 90s" >&2
+          exit 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies and Chromium
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+        env:
+          NEXT_PUBLIC_NEXORA_BACKEND: http://127.0.0.1:8080
+          NEXT_PUBLIC_NEXORA_EMULATOR: http://127.0.0.1:8090
+      - name: Run backend-mode e2e
+        working-directory: frontend
+        run: npm run test:e2e
+        env:
+          CI: "true"
+      - name: Collect compose logs
+        if: always()
+        run: docker compose logs --no-color > compose.log
+      - name: Upload logs and traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-diagnostics
+          path: |
+            compose.log
+            frontend/test-results
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

@@ -24,6 +24,7 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { ALL_NAV_ITEMS } from "@/components/shell/navigation";
 import { useDemoScenario } from "@/hooks/useDemo";
+import { isBackendMode } from "@/services/websocket/transport";
 import { useSimulatorControls, useSimulatorState } from "@/hooks/useSimulator";
 import {
   SEARCH_KIND_LABELS,
@@ -72,6 +73,10 @@ function PaletteBody({ onClose }: { readonly onClose: () => void }) {
   const { running } = useSimulatorState();
   const controls = useSimulatorControls();
   const demo = useDemoScenario();
+  // Backend mode: the fleet is the server's, so the in-browser engine actions
+  // (start/stop, walkthrough, reset, inject) are hidden. Failure injection
+  // lives in the simulator panel, where the emulator's result is reported.
+  const backend = isBackendMode();
 
   const run = (action: () => void): void => {
     action();
@@ -156,30 +161,34 @@ function PaletteBody({ onClose }: { readonly onClose: () => void }) {
             <CommandSeparator />
 
             <CommandGroup heading="Simulation">
-              <CommandItem
-                value="sim:toggle start stop simulation"
-                onSelect={() => run(controls.toggle)}
-                className="gap-2.5"
-              >
-                {running ? (
-                  <Square className="size-4 text-status-warning" aria-hidden="true" />
-                ) : (
-                  <Play className="size-4 text-status-online" aria-hidden="true" />
-                )}
-                <span className="flex-1">{running ? "Stop simulation" : "Start simulation"}</span>
-              </CommandItem>
+              {!backend ? (
+                <>
+                  <CommandItem
+                    value="sim:toggle start stop simulation"
+                    onSelect={() => run(controls.toggle)}
+                    className="gap-2.5"
+                  >
+                    {running ? (
+                      <Square className="size-4 text-status-warning" aria-hidden="true" />
+                    ) : (
+                      <Play className="size-4 text-status-online" aria-hidden="true" />
+                    )}
+                    <span className="flex-1">{running ? "Stop simulation" : "Start simulation"}</span>
+                  </CommandItem>
 
-              <CommandItem
-                value="sim:demo guided walkthrough scenario"
-                onSelect={() => run(demo.start)}
-                className="gap-2.5"
-              >
-                <Wand2 className="size-4 text-primary" aria-hidden="true" />
-                <span className="flex-1">Run guided walkthrough</span>
-                <span className="text-xs text-muted-foreground">
-                  Telemetry → rule → command → resolution
-                </span>
-              </CommandItem>
+                  <CommandItem
+                    value="sim:demo guided walkthrough scenario"
+                    onSelect={() => run(demo.start)}
+                    className="gap-2.5"
+                  >
+                    <Wand2 className="size-4 text-primary" aria-hidden="true" />
+                    <span className="flex-1">Run guided walkthrough</span>
+                    <span className="text-xs text-muted-foreground">
+                      Telemetry → rule → command → resolution
+                    </span>
+                  </CommandItem>
+                </>
+              ) : null}
 
               <CommandItem
                 value="sim:panel simulator controls"
@@ -191,32 +200,36 @@ function PaletteBody({ onClose }: { readonly onClose: () => void }) {
                 <CommandShortcut>⌘⇧S</CommandShortcut>
               </CommandItem>
 
-              <CommandItem
-                value="sim:reset regenerate fleet"
-                onSelect={() => run(controls.reset)}
-                className="gap-2.5"
-              >
-                <RotateCcw className="size-4 text-muted-foreground" aria-hidden="true" />
-                <span className="flex-1">Reset simulation</span>
-              </CommandItem>
-            </CommandGroup>
-
-            <CommandGroup heading="Inject failure">
-              {Object.values(FAILURE_DESCRIPTORS).map((descriptor) => (
+              {!backend ? (
                 <CommandItem
-                  key={descriptor.kind}
-                  value={`fail:${descriptor.kind} ${descriptor.label}`}
-                  onSelect={() => run(() => controls.inject(descriptor.kind))}
+                  value="sim:reset regenerate fleet"
+                  onSelect={() => run(controls.reset)}
                   className="gap-2.5"
                 >
-                  <Zap className="size-4 text-status-critical" aria-hidden="true" />
-                  <span className="flex-1 truncate">{descriptor.label}</span>
-                  <span className="hidden truncate text-xs text-muted-foreground sm:block">
-                    {descriptor.target === "fleet" ? "Fleet-wide" : "Single device"}
-                  </span>
+                  <RotateCcw className="size-4 text-muted-foreground" aria-hidden="true" />
+                  <span className="flex-1">Reset simulation</span>
                 </CommandItem>
-              ))}
+              ) : null}
             </CommandGroup>
+
+            {!backend ? (
+              <CommandGroup heading="Inject failure">
+                {Object.values(FAILURE_DESCRIPTORS).map((descriptor) => (
+                  <CommandItem
+                    key={descriptor.kind}
+                    value={`fail:${descriptor.kind} ${descriptor.label}`}
+                    onSelect={() => run(() => controls.inject(descriptor.kind))}
+                    className="gap-2.5"
+                  >
+                    <Zap className="size-4 text-status-critical" aria-hidden="true" />
+                    <span className="flex-1 truncate">{descriptor.label}</span>
+                    <span className="hidden truncate text-xs text-muted-foreground sm:block">
+                      {descriptor.target === "fleet" ? "Fleet-wide" : "Single device"}
+                    </span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            ) : null}
 
             <CommandGroup heading="Developer">
               <CommandItem
