@@ -14,6 +14,8 @@ export type HistorySource = "raw" | "1m" | "1h";
 
 export interface RemoteHistoryResult {
   readonly source: HistorySource;
+  /** Width the server bucketed with; point timestamps are bucket START times. */
+  readonly bucketMs: number;
   readonly points: readonly AggregatedPoint[];
 }
 
@@ -56,6 +58,8 @@ function parseResult(
   }
   // The server echoes the request; a mismatch means the body is not ours.
   if (data.deviceId !== deviceId || data.metric !== metric) return undefined;
+  const bucketMs = data.bucketMs;
+  if (!isFiniteNumber(bucketMs) || !Number.isInteger(bucketMs) || bucketMs <= 0) return undefined;
   const raw: readonly unknown[] = data.points;
   const points: AggregatedPoint[] = [];
   for (const candidate of raw) {
@@ -68,7 +72,7 @@ function parseResult(
       count: candidate.count,
     });
   }
-  return { source: data.source, points };
+  return { source: data.source, bucketMs, points };
 }
 
 /** True for the error `fetch` raises when its AbortSignal fires. */

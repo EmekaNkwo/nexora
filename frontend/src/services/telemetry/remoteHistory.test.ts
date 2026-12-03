@@ -26,7 +26,7 @@ function stubFetch(response: Response | (() => Promise<Response>)): typeof fetch
   ) as unknown as typeof fetch;
 }
 
-const validData = { deviceId: "a", metric: "temperature", source: "1m", points: [POINT] };
+const validData = { deviceId: "a", metric: "temperature", source: "1m", bucketMs: 60_000, points: [POINT] };
 
 describe("fetchHistory", () => {
   it("builds the URL with an encoded id and the range window", async () => {
@@ -55,7 +55,7 @@ describe("fetchHistory", () => {
   it("maps a 200 response to source and points", async () => {
     const impl = stubFetch(jsonResponse(200, okEnvelope(validData)));
     const result = await fetchHistory("a", "temperature", RANGE, NOW, impl, BASE);
-    expect(result).toEqual({ source: "1m", points: [POINT] });
+    expect(result).toEqual({ source: "1m", bucketMs: 60_000, points: [POINT] });
   });
 
   it("accepts an empty points array", async () => {
@@ -115,6 +115,25 @@ describe("fetchHistory", () => {
 
   it("throws 'Invalid history response' when the echoed metric does not match", async () => {
     const impl = stubFetch(jsonResponse(200, okEnvelope({ ...validData, metric: "humidity" })));
+    await expect(fetchHistory("a", "temperature", RANGE, NOW, impl, BASE)).rejects.toThrow(
+      "Invalid history response",
+    );
+  });
+
+  it.each([0, -5, 1.5, "60000", null, Number.POSITIVE_INFINITY])(
+    "throws 'Invalid history response' for bucketMs %s",
+    async (bad) => {
+      const impl = stubFetch(jsonResponse(200, okEnvelope({ ...validData, bucketMs: bad })));
+      await expect(fetchHistory("a", "temperature", RANGE, NOW, impl, BASE)).rejects.toThrow(
+        "Invalid history response",
+      );
+    },
+  );
+
+  it("throws 'Invalid history response' when bucketMs is missing", async () => {
+    const withoutWidth: Record<string, unknown> = { ...validData };
+    delete withoutWidth.bucketMs;
+    const impl = stubFetch(jsonResponse(200, okEnvelope(withoutWidth)));
     await expect(fetchHistory("a", "temperature", RANGE, NOW, impl, BASE)).rejects.toThrow(
       "Invalid history response",
     );

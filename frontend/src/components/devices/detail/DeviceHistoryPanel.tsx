@@ -44,6 +44,10 @@ export function DeviceHistoryPanel({ device }: { readonly device: Device }) {
 
   const { stats } = series;
   const backend = isBackendMode();
+  // In backend mode there are no statistics until the server has answered;
+  // zeros would read as real measurements.
+  const hasStats = !backend || (series.status === "ready" && stats.count > 0);
+  const show = (text: string): string => (hasStats ? text : "—");
 
   return (
     <Panel flush>
@@ -117,14 +121,16 @@ export function DeviceHistoryPanel({ device }: { readonly device: Device }) {
       </PanelBody>
 
       <div className="grid grid-cols-2 gap-4 border-t border-border px-4 py-3 sm:grid-cols-5">
-        <StatBlock label="Latest" value={formatMetricValue(metric, stats.last)} />
-        <StatBlock label="Minimum" value={formatMetricValue(metric, stats.min)} />
-        <StatBlock label="Maximum" value={formatMetricValue(metric, stats.max)} />
-        <StatBlock label="Mean" value={formatMetricValue(metric, stats.mean)} />
+        <StatBlock label="Latest" value={show(formatMetricValue(metric, stats.last))} />
+        <StatBlock label="Minimum" value={show(formatMetricValue(metric, stats.min))} />
+        <StatBlock label="Maximum" value={show(formatMetricValue(metric, stats.max))} />
+        <StatBlock label="Mean" value={show(formatMetricValue(metric, stats.mean))} />
         <StatBlock
           label="Change"
-          value={`${formatDelta(stats.delta, METRIC_DESCRIPTORS[metric].decimals)}${METRIC_DESCRIPTORS[metric].unit}`}
-          tone={stats.delta === 0 ? "neutral" : stats.delta > 0 ? "warning" : "online"}
+          value={show(
+            `${formatDelta(stats.delta, METRIC_DESCRIPTORS[metric].decimals)}${METRIC_DESCRIPTORS[metric].unit}`,
+          )}
+          tone={!hasStats || stats.delta === 0 ? "neutral" : stats.delta > 0 ? "warning" : "online"}
         />
       </div>
 

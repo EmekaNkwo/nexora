@@ -18,9 +18,12 @@ const (
 )
 
 type telemetryResponse struct {
-	DeviceID string            `json:"deviceId"`
-	Metric   string            `json:"metric"`
-	Source   string            `json:"source"`
+	DeviceID string `json:"deviceId"`
+	Metric   string `json:"metric"`
+	Source   string `json:"source"`
+	// BucketMs is the bucket width the server actually used. Point timestamps
+	// are bucket START times; clients need the width to align them.
+	BucketMs int64             `json:"bucketMs"`
 	Points   []telemetry.Point `json:"points"`
 }
 
@@ -99,5 +102,5 @@ func (a *api) deviceTelemetry(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
-	respondOK(w, telemetryResponse{DeviceID: dev.ID, Metric: metric.Key(), Source: sourceName(src), Points: telemetry.ToPoints(rows)}, nil)
+	respondOK(w, telemetryResponse{DeviceID: dev.ID, Metric: metric.Key(), Source: sourceName(src), BucketMs: width.Milliseconds(), Points: telemetry.ToPoints(rows)}, nil)
 }

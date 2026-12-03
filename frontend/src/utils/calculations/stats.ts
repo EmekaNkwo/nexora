@@ -1,3 +1,4 @@
+import type { AggregationMode } from "@/services/telemetry/aggregation";
 import type { AggregatedPoint, MetricStats } from "@/types/telemetry";
 
 export const EMPTY_METRIC_STATS: MetricStats = {
@@ -52,11 +53,17 @@ export function summarise(values: readonly number[]): MetricStats {
  *
  * The mean is weighted by each bucket's sample count, min/max come from the
  * bucket envelopes, and `count` is the total number of underlying samples.
- * `stdDev` is deliberately 0: a deviation over bucket means understates the
+ * For `sum` metrics (e.g. motion) a point's value is the bucket total, so the
+ * mean is total / samples — the average per sample, not per bucket. For `last`
+ * metrics the weighted mean of bucket values is an approximation of the
+ * sample mean. `stdDev` is deliberately 0: a deviation over bucket means understates the
  * spread, and the per-bucket variance needed to pool it is not available.
  * Callers treat 0 as "not shown".
  */
-export function summariseAggregated(points: readonly AggregatedPoint[]): MetricStats {
+export function summariseAggregated(
+  points: readonly AggregatedPoint[],
+  mode: AggregationMode = "mean",
+): MetricStats {
   if (points.length === 0) return EMPTY_METRIC_STATS;
 
   let min = points[0]!.min;
@@ -66,7 +73,7 @@ export function summariseAggregated(points: readonly AggregatedPoint[]): MetricS
   for (const point of points) {
     if (point.min < min) min = point.min;
     if (point.max > max) max = point.max;
-    weighted += point.value * point.count;
+    weighted += mode === "sum" ? point.value : point.value * point.count;
     count += point.count;
   }
 

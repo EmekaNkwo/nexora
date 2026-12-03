@@ -111,7 +111,13 @@ export function useTelemetrySeries(
 
     const { timestamps, values } = telemetryRepository.getSeries(deviceId, metric, from);
     const live = aggregateForRange(timestamps, values, range, metric, quantisedNow);
-    if (backend) return composeBackendSeries(remote.view, live, remote.retry);
+    if (backend) {
+      return composeBackendSeries(remote.view, live, remote.retry, {
+        metric,
+        firstLiveTs: timestamps[0],
+        latest: telemetryRepository.getLatest(deviceId, metric),
+      });
+    }
 
     const stats = telemetryRepository.getStats(deviceId, metric, from);
     const oldest = telemetryRepository.getOldestTimestamp(deviceId, metric);

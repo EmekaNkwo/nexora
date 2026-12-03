@@ -37,4 +37,13 @@ describe("summariseAggregated", () => {
     const stats = summariseAggregated([point(1, 10, 1, 19, 5), point(2, 20, 11, 29, 5)]);
     expect(stats.stdDev).toBe(0);
   });
+
+  it("for sum-mode metrics divides the summed values by the sample count", () => {
+    // Two buckets holding 6 and 4 events from 3 and 2 samples: mean 2 per sample.
+    const stats = summariseAggregated(
+      [point(1, 6, 0, 4, 3), point(2, 4, 0, 3, 2)],
+      "sum",
+    );
+    expect(stats.mean).toBeCloseTo(2, 10);
+  });
 });

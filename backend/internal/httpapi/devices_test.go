@@ -358,6 +358,7 @@ func TestTelemetrySourceAndWidth(t *testing.T) {
 				DeviceID string          `json:"deviceId"`
 				Metric   string          `json:"metric"`
 				Source   string          `json:"source"`
+				BucketMs int64           `json:"bucketMs"`
 				Points   json.RawMessage `json:"points"`
 			}
 			if err := json.Unmarshal(env.Data, &data); err != nil {
@@ -365,6 +366,9 @@ func TestTelemetrySourceAndWidth(t *testing.T) {
 			}
 			if data.DeviceID != "LAG-1" || data.Source != tc.srcName || data.Metric != strings.TrimPrefix(strings.Split(tc.query, "&")[0], "metric=") {
 				t.Fatalf("data = %s", env.Data)
+			}
+			if data.BucketMs != tc.width.Milliseconds() {
+				t.Fatalf("bucketMs = %d, want %d", data.BucketMs, tc.width.Milliseconds())
 			}
 			if string(data.Points) != "[]" {
 				t.Fatalf("points = %s, want []", data.Points)

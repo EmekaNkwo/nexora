@@ -1,6 +1,6 @@
-import { stitchSeries } from "@/services/telemetry/history";
+import { METRIC_AGGREGATION, type AggregationMode } from "@/services/telemetry/aggregation";
 import type { HistorySource, RemoteHistoryResult } from "@/services/telemetry/remoteHistory";
-import type { AggregatedPoint, MetricStats } from "@/types/telemetry";
+import type { AggregatedPoint, MetricKey, MetricStats } from "@/types/telemetry";
 import { EMPTY_METRIC_STATS, summariseAggregated } from "@/utils/calculations/stats";
 
 /**
@@ -96,21 +96,61 @@ export function deriveRemoteView(
 }
 
 /**
+ * Server rollups are averages. Where the local aggregation mode for a metric is
+ * derivable from an average, convert so the line does not jump at the seam:
+ * `sum` metrics become avg * count. `last` metrics (battery) cannot be derived
+ * from an average and keep the bucket average, which for a slowly draining
+ * value is within one bucket of the last reading.
+ */
+function toLocalMode(point: AggregatedPoint, mode: AggregationMode): number {
+  return mode === "sum" ? point.value * point.count : point.value;
+}
+
+/**
  * Server points for everything older than the live buffer, then the locally
- * aggregated live data — the same seam the simulator uses with regenerated
- * history, with real server data substituted.
+ * aggregated live data.
+ *
+ * Server timestamps are bucket starts; local ones are bucket centres, so remote
+ * points are shifted by half a bucket. The cut is at a bucket boundary: a
+ * remote bucket whose interval [ts, ts + bucketMs) reaches the first raw live
+ * sample is dropped, so every instant is counted by exactly one side. That
+ * trades up to one bucket of history for never double counting samples.
  */
 export function mergeRemoteWithLive(
-  remote: readonly AggregatedPoint[],
+  remote: RemoteHistoryResult,
   live: readonly AggregatedPoint[],
+  firstLiveTs: number | undefined,
+  metric: MetricKey,
 ): readonly AggregatedPoint[] {
-  return stitchSeries(remote, live);
+  const mode = METRIC_AGGREGATION[metric];
+  const { bucketMs } = remote;
+  const head: AggregatedPoint[] = [];
+  for (const point of remote.points) {
+    if (firstLiveTs !== undefined && live.length > 0 && point.timestamp + bucketMs > firstLiveTs) {
+      continue;
+    }
+    head.push({
+      ...point,
+      timestamp: point.timestamp + bucketMs / 2,
+      value: toLocalMode(point, mode),
+    });
+  }
+  return [...head, ...live];
+}
+
+export interface ComposeContext {
+  readonly metric: MetricKey;
+  /** Raw timestamp of the first live-buffer sample inside the window. */
+  readonly firstLiveTs: number | undefined;
+  /** Latest raw reading from the live buffer. */
+  readonly latest: number | undefined;
 }
 
 export function composeBackendSeries(
   view: RemoteView,
   live: readonly AggregatedPoint[],
   retry: () => void,
+  context: ComposeContext,
 ): TelemetrySeries {
   switch (view.status) {
     case "idle":
@@ -120,10 +160,11 @@ export function composeBackendSeries(
     case "error":
       return { ...EMPTY_SERIES, status: "error", error: view.message, retry };
     case "ready": {
-      const points = mergeRemoteWithLive(view.result.points, live);
+      const points = mergeRemoteWithLive(view.result, live, context.firstLiveTs, context.metric);
+      const summary = summariseAggregated(points, METRIC_AGGREGATION[context.metric]);
       return {
         points,
-        stats: summariseAggregated(points),
+        stats: context.latest === undefined ? summary : { ...summary, last: context.latest },
         synthesised: false,
         liveFrom: undefined,
         status: "ready",
