@@ -81,6 +81,28 @@ curl -X POST localhost:8090/faults/LAG-1000/spike -H 'Content-Type: application/
 curl -X POST localhost:8090/outage -H 'Content-Type: application/json' -d '{"seconds":30}'             # drop all devices (LWT -> offline)
 ```
 
+**Provisioning devices.** In backend mode the Devices page's "Add device" dialog registers a
+new device and powers it on (stages: registering, authenticating, online):
+
+1. `POST :8080/api/v1/devices` (JSON: `id`, `name`, `type`, `model`, `firmwareVersion`,
+   `location`) registers it. It is stored with `origin: "api"`, starts offline and emits
+   `device.provisioned` on the WebSocket. Returns `201`.
+2. `POST :8090/devices` (JSON: `id`, `type`, `model`, `firmwareVersion`, `siteId`) makes the
+   emulator start that device. It connects over MQTT, sends its hello, and the backend emits
+   `device.online`. Returns `201`.
+
+```bash
+curl -X POST localhost:8080/api/v1/devices -H 'Content-Type: application/json' -d '{"id":"PRV-100001","name":"Cold Chain 1","type":"temperature-sensor","model":"NX-T100","firmwareVersion":"v2.4.0","location":{"lat":6.5244,"lng":3.3792,"site":"Lagos Cold Storage","city":"Lagos","region":"West Africa"}}'
+curl -X POST localhost:8090/devices -H 'Content-Type: application/json' -d '{"id":"PRV-100001","type":"temperature-sensor","model":"NX-T100","firmwareVersion":"v2.4.0","siteId":"site-lagos-cold"}'
+curl 'localhost:8080/api/v1/devices?origin=api'    # only API-registered devices; origin=self lists the rest
+```
+
+Both endpoints answer `400` for an invalid field (the error carries the offending `field`),
+`409` for an id that already exists or is already running, `413` for a body over 16 KiB and
+`415` for a non-JSON `Content-Type`. The emulator's `--backend http://nexora:8080` flag (set in
+`docker-compose.yml`) makes it list `origin=api` devices on start and power each one on again, so
+provisioned devices survive an emulator restart; without the flag nothing is restored.
+
 Backend probes: `GET :8080/healthz`, `GET :8080/readyz`, `GET :8080/metrics`.
 
 **Tests**
