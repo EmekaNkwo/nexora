@@ -3,21 +3,20 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { useCoarseNow } from "@/hooks/useClock";
-import { statsFromRemote, useRemoteHistory } from "@/hooks/useRemoteHistory";
+import { useRemoteHistory } from "@/hooks/useRemoteHistory";
 
 import { simulationEngine } from "@/services/simulator/simulationEngine";
 import { aggregateForRange, downsampleLttb } from "@/services/telemetry/aggregation";
+import {
+  composeBackendSeries,
+  EMPTY_SERIES,
+  type TelemetrySeries,
+} from "@/services/telemetry/backendSeries";
 import { needsSynthesis, stitchSeries, synthesiseHistory } from "@/services/telemetry/history";
 import { telemetryRepository } from "@/services/telemetry/telemetryRepository";
 import { isBackendMode } from "@/services/websocket/transport";
-import type {
-  AggregatedPoint,
-  MetricKey,
-  MetricStats,
-  TimeRangeKey,
-} from "@/types/telemetry";
+import type { AggregatedPoint, MetricKey, TimeRangeKey } from "@/types/telemetry";
 import { TIME_RANGES } from "@/types/telemetry";
-import { EMPTY_METRIC_STATS } from "@/utils/calculations/stats";
 
 /**
  * React access to the telemetry repository.
@@ -66,28 +65,7 @@ export function useLiveMetric(
   }, [deviceId, metric, revision]);
 }
 
-export interface TelemetrySeries {
-  readonly points: readonly AggregatedPoint[];
-  readonly stats: MetricStats;
-  /** True when part of the window was regenerated rather than recorded. */
-  readonly synthesised: boolean;
-  /** Timestamp from which points are real recorded samples. */
-  readonly liveFrom: number | undefined;
-  /** Backend mode only: request progress. Simulator series are always "ready". */
-  readonly status: "ready" | "loading" | "error";
-  /** Backend mode only: why the request failed. */
-  readonly error?: string;
-  /** Backend mode only: re-issue a failed request. */
-  readonly retry?: () => void;
-}
-
-const EMPTY_SERIES: TelemetrySeries = {
-  points: [],
-  stats: EMPTY_METRIC_STATS,
-  synthesised: false,
-  liveFrom: undefined,
-  status: "ready",
-};
+export type { TelemetrySeries };
 
 /**
  * A chart-ready series for one device and metric over a time range.
@@ -113,42 +91,28 @@ export function useTelemetrySeries(
   const bucketMs = TIME_RANGES[range].durationMs / TIME_RANGES[range].buckets;
   const quantisedNow = useCoarseNow(bucketMs);
 
-  // In backend mode the server owns history; the local ring buffer and the
-  // regenerated tail are not consulted at all (and never used as a fallback).
+  // In backend mode the server supplies everything older than the live
+  // buffer; the websocket keeps feeding the repository, so the recent part of
+  // the chart stays live exactly as in simulator mode.
   const backend = isBackendMode();
   const remote = useRemoteHistory(backend, deviceId, metric, TIME_RANGES[range], quantisedNow);
 
-  const remoteSeries = useMemo((): TelemetrySeries => {
-    const { state, retry } = remote;
-    if (state.status === "ready") {
-      return {
-        points: state.result.points,
-        stats: statsFromRemote(state.result),
-        synthesised: false,
-        liveFrom: undefined,
-        status: "ready",
-      };
-    }
-    if (state.status === "error") {
-      return { ...EMPTY_SERIES, status: "error", error: state.message, retry };
-    }
-    return { ...EMPTY_SERIES, status: "loading" };
-  }, [remote]);
-
-  const localSeries = useMemo((): TelemetrySeries => {
+  return useMemo((): TelemetrySeries => {
     // `revision` is this memo's invalidation signal: the data is read
     // imperatively out of the repository below, so nothing else in the
     // dependency list changes when new samples land.
     void revision;
     // The clock reports 0 until mounted, which keeps server and client markup
     // identical. There is no window to aggregate yet.
-    if (backend || !deviceId || quantisedNow === 0) return EMPTY_SERIES;
+    if (!deviceId || quantisedNow === 0) return EMPTY_SERIES;
 
     const { durationMs } = TIME_RANGES[range];
     const from = quantisedNow - durationMs;
 
     const { timestamps, values } = telemetryRepository.getSeries(deviceId, metric, from);
     const live = aggregateForRange(timestamps, values, range, metric, quantisedNow);
+    if (backend) return composeBackendSeries(remote.view, live, remote.retry);
+
     const stats = telemetryRepository.getStats(deviceId, metric, from);
     const oldest = telemetryRepository.getOldestTimestamp(deviceId, metric);
 
@@ -181,9 +145,7 @@ export function useTelemetrySeries(
       liveFrom: oldest,
       status: "ready",
     };
-  }, [backend, deviceId, metric, range, quantisedNow, revision]);
-
-  return backend ? remoteSeries : localSeries;
+  }, [backend, remote, deviceId, metric, range, quantisedNow, revision]);
 }
 
 /**

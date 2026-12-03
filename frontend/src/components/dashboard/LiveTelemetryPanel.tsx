@@ -7,7 +7,7 @@ import { useMemo, useState } from "react";
 import { Panel, PanelBody, PanelFooter, PanelHeader } from "@/components/shared/Panel";
 import { StatusIndicator } from "@/components/shared/web-component-bridges";
 import { TelemetryChart } from "@/components/telemetry/TelemetryChart";
-import { EmptyState } from "@/components/shared/states";
+import { ChartSkeleton, EmptyState, ErrorState } from "@/components/shared/states";
 import { Button } from "@/components/ui/button";
 import { useDeviceSummaries } from "@/hooks/useDevices";
 import { useTelemetrySeries } from "@/hooks/useTelemetry";
@@ -165,14 +165,25 @@ export function LiveTelemetryPanel() {
       />
 
       <PanelBody flush className="px-1 pt-3">
-        <TelemetryChart
-          points={series.points}
-          metric={activeMetric}
-          range={range}
-          threshold={threshold}
-          liveFrom={series.synthesised ? series.liveFrom : undefined}
-          height={240}
-        />
+        {series.status === "error" ? (
+          <ErrorState
+            title="Could not load history"
+            description={series.error}
+            onRetry={series.retry}
+            className="h-[240px] justify-center py-0"
+          />
+        ) : series.status === "loading" ? (
+          <ChartSkeleton height={240} />
+        ) : (
+          <TelemetryChart
+            points={series.points}
+            metric={activeMetric}
+            range={range}
+            threshold={threshold}
+            liveFrom={series.synthesised ? series.liveFrom : undefined}
+            height={240}
+          />
+        )}
       </PanelBody>
 
       <div className="flex flex-wrap gap-1.5 px-4 pb-3" role="group" aria-label="Metric">

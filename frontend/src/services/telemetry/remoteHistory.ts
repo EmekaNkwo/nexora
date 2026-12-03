@@ -46,10 +46,16 @@ function isErrorBody(value: unknown): value is ErrorBody {
   return isRecord(value) && typeof value.message === "string" && value.message.length > 0;
 }
 
-function parseResult(data: unknown): RemoteHistoryResult | undefined {
+function parseResult(
+  data: unknown,
+  deviceId: string,
+  metric: MetricKey,
+): RemoteHistoryResult | undefined {
   if (!isRecord(data) || !isHistorySource(data.source) || !Array.isArray(data.points)) {
     return undefined;
   }
+  // The server echoes the request; a mismatch means the body is not ours.
+  if (data.deviceId !== deviceId || data.metric !== metric) return undefined;
   const raw: readonly unknown[] = data.points;
   const points: AggregatedPoint[] = [];
   for (const candidate of raw) {
@@ -65,7 +71,8 @@ function parseResult(data: unknown): RemoteHistoryResult | undefined {
   return { source: data.source, points };
 }
 
-function isAbortError(error: unknown): boolean {
+/** True for the error `fetch` raises when its AbortSignal fires. */
+export function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
@@ -118,7 +125,7 @@ export async function fetchHistory(
   }
 
   if (!isRecord(body)) throw new Error(INVALID_RESPONSE);
-  const result = parseResult(body.data);
+  const result = parseResult(body.data, deviceId, metric);
   if (!result) throw new Error(INVALID_RESPONSE);
   return result;
 }

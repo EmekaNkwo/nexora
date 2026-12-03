@@ -1,4 +1,4 @@
-import type { MetricStats } from "@/types/telemetry";
+import type { AggregatedPoint, MetricStats } from "@/types/telemetry";
 
 export const EMPTY_METRIC_STATS: MetricStats = {
   min: 0,
@@ -44,6 +44,42 @@ export function summarise(values: readonly number[]): MetricStats {
     stdDev: Math.sqrt(variance),
     count: values.length,
     delta: values[values.length - 1]! - values[0]!,
+  };
+}
+
+/**
+ * Summary statistics over pre-aggregated points (server rollups, live buckets).
+ *
+ * The mean is weighted by each bucket's sample count, min/max come from the
+ * bucket envelopes, and `count` is the total number of underlying samples.
+ * `stdDev` is deliberately 0: a deviation over bucket means understates the
+ * spread, and the per-bucket variance needed to pool it is not available.
+ * Callers treat 0 as "not shown".
+ */
+export function summariseAggregated(points: readonly AggregatedPoint[]): MetricStats {
+  if (points.length === 0) return EMPTY_METRIC_STATS;
+
+  let min = points[0]!.min;
+  let max = points[0]!.max;
+  let weighted = 0;
+  let count = 0;
+  for (const point of points) {
+    if (point.min < min) min = point.min;
+    if (point.max > max) max = point.max;
+    weighted += point.value * point.count;
+    count += point.count;
+  }
+
+  const first = points[0]!;
+  const last = points[points.length - 1]!;
+  return {
+    min,
+    max,
+    mean: count > 0 ? weighted / count : last.value,
+    last: last.value,
+    stdDev: 0,
+    count,
+    delta: last.value - first.value,
   };
 }
 

@@ -10,6 +10,7 @@ import { TelemetryChart } from "@/components/telemetry/TelemetryChart";
 import { Button } from "@/components/ui/button";
 import { useTelemetrySeries } from "@/hooks/useTelemetry";
 import { resolveThresholds } from "@/services/telemetry/thresholds";
+import { BackendFooter } from "@/components/devices/detail/BackendFooter";
 import { isBackendMode } from "@/services/websocket/transport";
 import { useThresholdStore } from "@/stores/thresholdStore";
 import type { Device } from "@/types/device";
@@ -128,20 +129,25 @@ export function DeviceHistoryPanel({ device }: { readonly device: Device }) {
       </div>
 
       <PanelFooter>
-        <span>
-          {stats.count} recorded sample{stats.count === 1 ? "" : "s"}
-          {backend ? "" : " in the live buffer"}
-          {stats.stdDev > 0
-            ? ` · σ ${stats.stdDev.toFixed(METRIC_DESCRIPTORS[metric].decimals + 1)}`
-            : ""}
-        </span>
-        {backend ? null : series.synthesised ? (
-          <span className="text-status-warning/90">
-            History before the “live” marker is regenerated from this device&apos;s signal
-            model
-          </span>
+        {backend ? (
+          <BackendFooter series={series} />
         ) : (
-          <span>Entire window is recorded telemetry</span>
+          <>
+            <span>
+              {stats.count} recorded sample{stats.count === 1 ? "" : "s"} in the live buffer
+              {stats.stdDev > 0
+                ? ` · σ ${stats.stdDev.toFixed(METRIC_DESCRIPTORS[metric].decimals + 1)}`
+                : ""}
+            </span>
+            {series.synthesised ? (
+              <span className="text-status-warning/90">
+                History before the “live” marker is regenerated from this device&apos;s signal
+                model
+              </span>
+            ) : (
+              <span>Entire window is recorded telemetry</span>
+            )}
+          </>
         )}
       </PanelFooter>
     </Panel>

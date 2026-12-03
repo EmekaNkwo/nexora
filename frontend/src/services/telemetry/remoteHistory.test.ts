@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { fetchHistory } from "@/services/telemetry/remoteHistory";
+import { fetchHistory, isAbortError } from "@/services/telemetry/remoteHistory";
 import { TIME_RANGES } from "@/types/telemetry";
 
 const NOW = 1_800_000_000_000;
@@ -26,11 +26,13 @@ function stubFetch(response: Response | (() => Promise<Response>)): typeof fetch
   ) as unknown as typeof fetch;
 }
 
-const validData = { deviceId: "LAG-1003", metric: "temperature", source: "1m", points: [POINT] };
+const validData = { deviceId: "a", metric: "temperature", source: "1m", points: [POINT] };
 
 describe("fetchHistory", () => {
   it("builds the URL with an encoded id and the range window", async () => {
-    const impl = stubFetch(jsonResponse(200, okEnvelope(validData)));
+    const impl = stubFetch(
+      jsonResponse(200, okEnvelope({ ...validData, deviceId: "LAG 10/03" })),
+    );
     await fetchHistory("LAG 10/03", "temperature", RANGE, NOW, impl, BASE);
 
     const mock = impl as unknown as ReturnType<typeof vi.fn>;
@@ -45,14 +47,14 @@ describe("fetchHistory", () => {
 
   it("tolerates a trailing slash on the base", async () => {
     const impl = stubFetch(jsonResponse(200, okEnvelope(validData)));
-    await fetchHistory("a", "humidity", RANGE, NOW, impl, `${BASE}/`);
+    await fetchHistory("a", "temperature", RANGE, NOW, impl, `${BASE}/`);
     const mock = impl as unknown as ReturnType<typeof vi.fn>;
     expect(new URL(String(mock.mock.calls[0]![0])).pathname).toBe("/api/v1/devices/a/telemetry");
   });
 
   it("maps a 200 response to source and points", async () => {
     const impl = stubFetch(jsonResponse(200, okEnvelope(validData)));
-    const result = await fetchHistory("LAG-1003", "temperature", RANGE, NOW, impl, BASE);
+    const result = await fetchHistory("a", "temperature", RANGE, NOW, impl, BASE);
     expect(result).toEqual({ source: "1m", points: [POINT] });
   });
 
@@ -104,6 +106,20 @@ describe("fetchHistory", () => {
     );
   });
 
+  it("throws 'Invalid history response' when the echoed deviceId does not match", async () => {
+    const impl = stubFetch(jsonResponse(200, okEnvelope({ ...validData, deviceId: "other" })));
+    await expect(fetchHistory("a", "temperature", RANGE, NOW, impl, BASE)).rejects.toThrow(
+      "Invalid history response",
+    );
+  });
+
+  it("throws 'Invalid history response' when the echoed metric does not match", async () => {
+    const impl = stubFetch(jsonResponse(200, okEnvelope({ ...validData, metric: "humidity" })));
+    await expect(fetchHistory("a", "temperature", RANGE, NOW, impl, BASE)).rejects.toThrow(
+      "Invalid history response",
+    );
+  });
+
   it("throws 'Invalid history response' when the envelope shape is wrong", async () => {
     const impl = stubFetch(jsonResponse(200, { points: [] }));
     await expect(fetchHistory("a", "temperature", RANGE, NOW, impl, BASE)).rejects.toThrow(
@@ -142,5 +158,13 @@ describe("fetchHistory", () => {
     await expect(fetchHistory("a", "temperature", RANGE, NOW, impl, BASE)).rejects.toThrow(
       "Could not reach the Nexora backend",
     );
+  });
+});
+
+describe("isAbortError", () => {
+  it("recognises only AbortError DOMExceptions", () => {
+    expect(isAbortError(new DOMException("x", "AbortError"))).toBe(true);
+    expect(isAbortError(new DOMException("x", "NetworkError"))).toBe(false);
+    expect(isAbortError(new Error("AbortError"))).toBe(false);
   });
 });
