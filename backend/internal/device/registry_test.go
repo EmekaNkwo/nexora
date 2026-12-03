@@ -468,3 +468,61 @@ func TestHelloNewDeviceOriginSelfAndLoadCarriesOrigin(t *testing.T) {
 		t.Fatalf("empty origin should default to self, got %q", v.Origin)
 	}
 }
+
+// racingWriter runs fn inside Insert, simulating traffic that lands while the INSERT is in flight.
+type racingWriter struct {
+	nopWriter
+	fn func()
+}
+
+func (w racingWriter) Insert(context.Context, store.Device) error {
+	w.fn()
+	return nil
+}
+
+func TestRegisterMergesHelloThatRacedInsert(t *testing.T) {
+	rec := &recorder{}
+	var r *Registry
+	w := racingWriter{fn: func() {
+		_ = r.Hello(context.Background(), "API-1", hello)
+		r.Status(context.Background(), "API-1", protocol.Status{State: "online"})
+	}}
+	r = NewRegistry(rec, w, func() time.Time { return time.UnixMilli(1000) })
+	v, err := r.Register(context.Background(), registration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Status != "online" || v.Origin != "api" || v.Name != "Front Door" {
+		t.Fatalf("returned view %+v", v)
+	}
+	got, _ := r.Get("API-1")
+	if got.Status != "online" || got.Origin != "api" || got.Name != "Front Door" || got.LastSeen == 0 {
+		t.Fatalf("stored view %+v", got)
+	}
+	n := 0
+	for _, e := range rec.names() {
+		if e == "device.provisioned" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("provisioned events = %d in %v", n, rec.names())
+	}
+}
+
+// ctxWriter fails like pgx would when handed a cancelled context.
+type ctxWriter struct{ nopWriter }
+
+func (ctxWriter) Insert(ctx context.Context, _ store.Device) error { return ctx.Err() }
+
+func TestRegisterSurvivesCancelledRequestContext(t *testing.T) {
+	r := NewRegistry(&recorder{}, ctxWriter{}, func() time.Time { return time.UnixMilli(1000) })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := r.Register(ctx, registration); err != nil {
+		t.Fatalf("register with cancelled ctx: %v", err)
+	}
+	if _, ok := r.Get("API-1"); !ok {
+		t.Fatal("device missing from registry")
+	}
+}

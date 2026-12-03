@@ -162,16 +162,26 @@ func (r *Registry) Register(ctx context.Context, reg Registration) (View, error)
 	}
 	rec := store.Device{ID: reg.ID, Name: reg.Name, Type: reg.Type, Model: reg.Model, Firmware: reg.Firmware,
 		Location: reg.Location, Status: statusOffline, Origin: store.OriginAPI}
-	if err := r.w.Insert(ctx, rec); err != nil {
+	// Detached from the request: a client disconnect must not leave a committed row without a registry entry.
+	ictx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
+	defer cancel()
+	if err := r.w.Insert(ictx, rec); err != nil {
 		if errors.Is(err, store.ErrDeviceExists) {
 			return View{}, ErrExists
 		}
 		return View{}, fmt.Errorf("register device %s: %w", reg.ID, err)
 	}
+	r.mu.Lock()
+	if v, raced := r.devices[reg.ID]; raced {
+		// A hello (and maybe traffic) landed while the INSERT ran: keep its live state, adopt the registration's identity.
+		v.Name, v.Origin = reg.Name, store.OriginAPI
+		out := v.clone()
+		r.mu.Unlock()
+		return out, nil
+	}
 	v := &View{ID: reg.ID, Name: reg.Name, Type: reg.Type, Model: reg.Model, Firmware: reg.Firmware,
 		Location: reg.Location, Status: statusOffline, Origin: store.OriginAPI, Latest: map[string]float64{}}
-	r.mu.Lock()
-	r.devices[reg.ID] = v // overwrites a hello that raced in between: the stored row is authoritative
+	r.devices[reg.ID] = v
 	out := v.clone()
 	r.mu.Unlock()
 	r.emit([]event{{bus.EventProvisioned, ProvisionedEvent{Device: out}}})
