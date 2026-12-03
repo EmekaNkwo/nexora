@@ -3,6 +3,7 @@ package device
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -36,6 +37,16 @@ type Publisher interface {
 type StatusWriter interface {
 	UpdateStatus(ctx context.Context, id, status string, lastSeen time.Time) error
 	Upsert(ctx context.Context, d store.Device) error
+	Insert(ctx context.Context, d store.Device) error
+}
+
+// ErrExists is returned by Register when the device id is already known.
+var ErrExists = errors.New("device already exists")
+
+// Registration is the caller-supplied description of a device registered through the API.
+type Registration struct {
+	ID, Name, Type, Model, Firmware string
+	Location                        protocol.Location
 }
 
 var _ StatusWriter = (*store.DeviceRepo)(nil)
@@ -49,6 +60,7 @@ type View struct {
 	Firmware string             `json:"firmwareVersion"`
 	Location protocol.Location  `json:"location"`
 	Status   string             `json:"status"`
+	Origin   string             `json:"origin"`
 	LastSeen int64              `json:"lastSeen"`
 	Latest   map[string]float64 `json:"latest"`
 	Seq      uint64             `json:"-"`
@@ -91,9 +103,12 @@ func (r *Registry) Load(devs []store.Device) {
 	defer r.mu.Unlock()
 	for _, d := range devs {
 		v := &View{ID: d.ID, Name: d.Name, Type: d.Type, Model: d.Model, Firmware: d.Firmware,
-			Location: d.Location, Status: d.Status, Latest: map[string]float64{}}
+			Location: d.Location, Status: d.Status, Origin: d.Origin, Latest: map[string]float64{}}
 		if v.Status == "" {
 			v.Status = statusOffline
+		}
+		if v.Origin == "" {
+			v.Origin = store.OriginSelf
 		}
 		if d.LastSeenAt != nil {
 			v.LastSeen = d.LastSeenAt.UnixMilli()
@@ -117,22 +132,50 @@ func (r *Registry) Hello(_ context.Context, id string, h protocol.Hello) error {
 	v, known := r.devices[id]
 	var ev event
 	if known {
-		v.Name, v.Type, v.Model, v.Firmware, v.Location = name, h.Type, h.Model, h.Firmware, loc
+		name = v.Name // a hello never renames a known device
+		v.Type, v.Model, v.Firmware, v.Location = h.Type, h.Model, h.Firmware, loc
 		v.Seq = 0
 		ev = event{bus.EventDevicePatch, PatchEvent{Patches: []Patch{{ID: id, FirmwareVersion: h.Firmware, Location: &loc}}}}
 	} else {
 		v = &View{ID: id, Name: name, Type: h.Type, Model: h.Model, Firmware: h.Firmware,
-			Location: loc, Status: statusOffline, Latest: map[string]float64{}}
+			Location: loc, Status: statusOffline, Origin: store.OriginSelf, Latest: map[string]float64{}}
 		r.devices[id] = v
 		ev = event{bus.EventProvisioned, ProvisionedEvent{Device: v.clone()}}
 	}
-	rec := store.Device{ID: id, Name: name, Type: h.Type, Model: h.Model, Firmware: h.Firmware, Location: loc, Status: v.Status}
+	rec := store.Device{ID: id, Name: name, Type: h.Type, Model: h.Model, Firmware: h.Firmware, Location: loc, Status: v.Status, Origin: v.Origin}
 	r.mu.Unlock()
 
 	//nolint:contextcheck // deliberate: persistence runs detached with its own timeout so it outlives the caller
 	r.persist("upsert device", id, func(ctx context.Context) error { return r.w.Upsert(ctx, rec) })
 	r.emit([]event{ev})
 	return nil
+}
+
+// Register adds a device described by the caller, storing it before returning so success means durable.
+// It returns ErrExists if the id is already known or stored. The device starts offline with origin api.
+func (r *Registry) Register(ctx context.Context, reg Registration) (View, error) {
+	r.mu.RLock()
+	_, known := r.devices[reg.ID]
+	r.mu.RUnlock()
+	if known {
+		return View{}, ErrExists
+	}
+	rec := store.Device{ID: reg.ID, Name: reg.Name, Type: reg.Type, Model: reg.Model, Firmware: reg.Firmware,
+		Location: reg.Location, Status: statusOffline, Origin: store.OriginAPI}
+	if err := r.w.Insert(ctx, rec); err != nil {
+		if errors.Is(err, store.ErrDeviceExists) {
+			return View{}, ErrExists
+		}
+		return View{}, fmt.Errorf("register device %s: %w", reg.ID, err)
+	}
+	v := &View{ID: reg.ID, Name: reg.Name, Type: reg.Type, Model: reg.Model, Firmware: reg.Firmware,
+		Location: reg.Location, Status: statusOffline, Origin: store.OriginAPI, Latest: map[string]float64{}}
+	r.mu.Lock()
+	r.devices[reg.ID] = v // overwrites a hello that raced in between: the stored row is authoritative
+	out := v.clone()
+	r.mu.Unlock()
+	r.emit([]event{{bus.EventProvisioned, ProvisionedEvent{Device: out}}})
+	return out, nil
 }
 
 // Status applies a device-reported state, emitting events only when it changes. Unknown devices are ignored.
